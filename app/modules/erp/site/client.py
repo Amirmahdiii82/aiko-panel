@@ -32,7 +32,12 @@ def sync_lock() -> asyncio.Lock:
 
 
 class WooError(Exception):
-    pass
+    def __init__(self, message: str = "", status: int | None = None):
+        super().__init__(message)
+        self.status = status            # the HTTP status when the site answered with an error
+
+
+good_responses = 0                      # counts successful answers from the site: a tick that made none proves nothing
 
 
 def settings() -> dict:
@@ -153,7 +158,10 @@ class Woo:
                 elif r.status_code >= 500:
                     last = f"خطای سرور سایت ({r.status_code})"
                 else:
-                    return self._answer(r)
+                    answer = self._answer(r)
+                    global good_responses
+                    good_responses += 1
+                    return answer
             if attempt < TRIES - 1:
                 await _sleep(_wait(r, attempt))
         raise WooError(last or "ارتباط با سایت برقرار نشد")
@@ -169,7 +177,7 @@ class Woo:
             if r.status_code in (401, 403):
                 hint = " — کلید را با دسترسی «خواندن/نوشتن» بسازید یا گزینه «ارسال کلید در آدرس» را روشن کنید."
                 raise WooError(f"سایت اجازه نداد: {msg or r.status_code}{hint}")
-            raise WooError(f"خطای سایت: {msg or r.status_code}")
+            raise WooError(f"خطای سایت: {msg or r.status_code}", r.status_code)
         return data, r.headers
 
     async def paged(self, path: str, params: dict | None = None, limit_pages: int = 50) -> list:

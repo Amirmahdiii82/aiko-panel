@@ -142,14 +142,14 @@ def test_a_failing_order_does_not_stop_the_others_and_is_retried(fake_woo, monke
     before = client.settings()["last_order_sync"]
     counts = run(orders.pull_orders())
     assert counts.get("failed") == 1 and _full(82) and not _full(81)
-    assert client.settings()["last_order_sync"] == before         # still retryable
+    assert client.settings()["last_order_sync"] != before and client.settings()["failed_orders"] == [81]   # cursor moves, id retried
     run(orders.pull_orders())
     with db.read() as con:
         n = con.execute("SELECT COUNT(*) FROM activity WHERE title LIKE '%81%'").fetchone()[0]
     assert n == 1                                                 # one warning, not one per tick
     boom.clear()
     run(orders.pull_orders())
-    assert _full(81)["status"] == "done" and client.settings()["last_order_sync"] != before
+    assert _full(81)["status"] == "done" and client.settings()["failed_orders"] == []
 
 
 def test_webhook_with_a_failing_order_answers_ok(fake_woo, monkeypatch, owner):

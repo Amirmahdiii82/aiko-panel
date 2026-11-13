@@ -330,7 +330,7 @@ async def push_pending(_again: bool = False) -> dict:
     touch(p["woo_id"] for p in todo if p not in send)
     if not send:
         return {"pushed": 0, "errors": 0}
-    pushed = errors = 0
+    pushed = errors = fresh = 0
     async with client.Woo(s) as woo:
         async for chunk, results in client.batch_update(woo, send, lambda p: {"manage_stock": True, "stock_quantity": max(0, p["stock"])}):
             with db.tx() as con:
@@ -340,6 +340,7 @@ async def push_pending(_again: bool = False) -> dict:
                         _remember_pushed((p["woo_id"], p["woo_variation_id"]))
                     if r.get("error"):
                         errors += 1
+                        fresh += p["woo_state"] != "error"          # a product that keeps failing is announced once
                         con.execute("UPDATE products SET woo_state = 'error', woo_error = ? WHERE id = ?",
                                     (r["error"].get("message") or "خطا", p["id"]))
                         notify.publish_after(con, {"type": "product", "id": p["id"], "woo_state": "error"})
@@ -354,10 +355,10 @@ async def push_pending(_again: bool = False) -> dict:
                     notify.publish_after(con, {"type": "product", "id": p["id"], "woo_state": "ok", "woo_stock": site})
     names = "، ".join(p["name"] for p in send[:4]) + ("…" if len(send) > 4 else "")
     client.wlog("push_stock", errors == 0, f"{ledger.fa(pushed)} موفق، {ledger.fa(errors)} ناموفق: {names}")
-    if errors:
+    if fresh:
         with db.tx() as con:
             notify.activity(con, "sync_error", "⚠️ به‌روزرسانی موجودی سایت ناموفق بود",
-                            f"{ledger.fa(errors)} محصول ارسال نشد. صفحه «اتصال سایت» را ببینید.", level="danger",
+                            f"{ledger.fa(fresh)} محصول ارسال نشد. صفحه «اتصال سایت» را ببینید.", level="danger",
                             link="#/erp/site", notify=True, bot="on_sync_error")
     if not _again and pushed:
         late = await orders.pull_orders()            # an order made between the first read and the write above
@@ -524,9 +525,10 @@ async def worker() -> None:
             continue                  # a full sync is importing history; it compares stock itself when done
         try:
             async with client.sync_lock():
+                good = client.good_responses
                 await _tick(s)
                 await _hooks_tick()
-            if _now() >= _timers["pause"]:
+            if _now() >= _timers["pause"] and client.good_responses != good:      # only a real answer from the site
                 _health(True)
         except client.WooError as exc:
             client.wlog("worker", False, str(exc))
