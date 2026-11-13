@@ -158,6 +158,14 @@ def replay(moves) -> tuple[int, float]:
     return stock, avg
 
 
+def _write_stock(con, product_id: int, stock: int, avg: float, linked: bool) -> None:
+    """The one place stock and average cost are written; a changed site-linked product is marked for the site."""
+    con.execute("UPDATE products SET stock = ?, avg_cost = ?, woo_state = CASE WHEN ? THEN 'pending' ELSE woo_state END,"
+                " updated_at = ? WHERE id = ?", (stock, avg, 1 if linked else 0, db.now(), product_id))
+    if linked and _wake_sync not in con.after_commit:
+        con.after_commit.append(_wake_sync)
+
+
 def add_move(con, product_id: int, qty: int, kind: str, *, unit_cost: float | None = None, ref_type: str | None = None,
              ref_id: int | None = None, note: str | None = None, user_id: int | None = None, quiet: bool = False,
              date: str | None = None, offset: bool = False) -> dict:
@@ -173,14 +181,11 @@ def add_move(con, product_id: int, qty: int, kind: str, *, unit_cost: float | No
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (product_id, qty, kind, unit_cost, ref_type, ref_id, note, user_id, db.now(), date or db.today()))
     linked = p["woo_id"] is not None and qty != 0
-    con.execute("UPDATE products SET stock = ?, avg_cost = ?, woo_state = CASE WHEN ? THEN 'pending' ELSE woo_state END,"
-                " updated_at = ? WHERE id = ?", (after, avg, 1 if linked else 0, db.now(), product_id))
+    _write_stock(con, product_id, after, avg, linked)
     if not quiet:
         _stock_alerts(con, p, before, after, user_id)
     notify.publish_after(con, {"type": "product", "id": product_id, "stock": after,
                                "woo_state": "pending" if linked else p["woo_state"]})
-    if linked and _wake_sync not in con.after_commit:
-        con.after_commit.append(_wake_sync)
     return {**p, "stock": after, "avg_cost": avg}
 
 
@@ -223,11 +228,8 @@ def recompute_product(con, product_id: int) -> None:
                                     (product_id,)))
     p = get_product(con, product_id)
     linked = p["woo_id"] is not None
-    con.execute("UPDATE products SET stock = ?, avg_cost = ?, woo_state = CASE WHEN ? THEN 'pending' ELSE woo_state END,"
-                " updated_at = ? WHERE id = ?", (stock, avg, 1 if linked else 0, db.now(), product_id))
+    _write_stock(con, product_id, stock, avg, linked)
     notify.publish_after(con, {"type": "product", "id": product_id, "stock": stock})
-    if linked and _wake_sync not in con.after_commit:
-        con.after_commit.append(_wake_sync)
 
 
 def adjust_stock(con, product_id: int, *, set_to: int | None = None, delta: int | None = None, reason: str = "",
@@ -346,21 +348,6 @@ def merge_products(con, source_id: int, target_id: int, user: dict, *, quiet: bo
     notify.publish_after(con, {"type": "refresh", "scope": "products"})
 
 
-def delete_sale(con, sale_id: int) -> list[dict]:
-    """Remove a sale as if it was never recorded (used when the site's exact order replaces a copy that was
-    typed in by hand or came from the sheet). Returns its items so their costs can be kept."""
-    items = db.rows(con.execute("SELECT * FROM sale_items WHERE sale_id = ?", (sale_id,)))
-    pids = {r[0] for r in con.execute(
-        "SELECT DISTINCT product_id FROM stock_moves WHERE ref_type = 'sale' AND ref_id = ?", (sale_id,))}
-    con.execute("DELETE FROM stock_moves WHERE ref_type = 'sale' AND ref_id = ?", (sale_id,))
-    con.execute("DELETE FROM expenses WHERE sale_id = ?", (sale_id,))
-    con.execute("DELETE FROM sale_items WHERE sale_id = ?", (sale_id,))
-    con.execute("DELETE FROM sales WHERE id = ?", (sale_id,))
-    for pid in pids:
-        recompute_product(con, pid)
-    return items
-
-
 # ---------------------------------------------------------------- sales
 
 def _items_summary(items: list[dict], stocks: dict[int, int]) -> str:
@@ -374,17 +361,8 @@ def _items_summary(items: list[dict], stocks: dict[int, int]) -> str:
     return "\n".join(lines)
 
 
-def create_sale(con, data: dict, user: dict | None, *, quiet: bool = False) -> int:
-    items_in = data.get("items") or []
-    if not items_in:
-        raise LedgerError("حداقل یک محصول به فروش اضافه کنید")
-    channel = data.get("channel") or "in_person"
-    if channel not in CHANNELS:
-        raise LedgerError("کانال فروش نامعتبر است")
-    seller_id = data.get("seller_id") or (user["id"] if user else None)
-    seller = db.one(con.execute("SELECT id, name, role, account_id, commission_pct FROM users WHERE id = ?",
-                                (seller_id,))) if seller_id else None
-
+def _normalise_items(con, items_in: list[dict]) -> list[dict]:
+    """Validated sale lines: quantities, prices, exact line amounts and the cost each line is booked at."""
     items = []
     for raw in items_in:
         qty = _int(raw.get("qty"), "تعداد", minimum=1)
@@ -404,7 +382,11 @@ def create_sale(con, data: dict, user: dict | None, *, quiet: bool = False) -> i
             items.append({"product_id": None, "name": name, "qty": qty, "unit_price": price,
                           "unit_cost": float(raw.get("unit_cost") or 0), "line_total": line_total,
                           "discount": line_discount})
+    return items
 
+
+def _sale_totals(data: dict, items: list[dict], seller: dict | None) -> dict:
+    """subtotal, discount, shipping, total, cogs and commission of a sale."""
     subtotal = sum(i["line_total"] for i in items)
     if data.get("discount") in (None, "") and any(i["discount"] for i in items):
         discount = sum(i["discount"] for i in items)
@@ -417,13 +399,14 @@ def create_sale(con, data: dict, user: dict | None, *, quiet: bool = False) -> i
         total = subtotal - discount + shipping
     if total < 0:
         raise LedgerError("تخفیف از مبلغ فروش بیشتر است")
-    cogs = sum(i["qty"] * i["unit_cost"] for i in items)
     commission = 0
     if seller and seller["commission_pct"]:
         commission = int(round((subtotal - discount) * seller["commission_pct"] / 100))
-    account_id = data.get("account_id") or None
-    paid = 1 if data.get("paid", True) else 0
+    return {"subtotal": subtotal, "discount": discount, "shipping": shipping, "total": total,
+            "cogs": sum(i["qty"] * i["unit_cost"] for i in items), "commission": commission}
 
+
+def _insert_sale(con, data: dict, user: dict | None, channel: str, seller_id, t: dict, paid: int) -> int:
     code = data.get("code")
     source = data.get("source") or ("site" if data.get("woo_order_id") else "manual")
     cur = con.execute(
@@ -432,15 +415,20 @@ def create_sale(con, data: dict, user: dict | None, *, quiet: bool = False) -> i
                               refunded, fees, tax, source, receipt, created_by, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'done', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (code, _date(data.get("date")), channel, seller_id, (data.get("customer_name") or "").strip() or None,
-         (data.get("customer_phone") or "").strip() or None, subtotal, discount, shipping, total, cogs, commission,
-         paid, account_id, data.get("woo_order_id"), data.get("woo_status"), (data.get("note") or "").strip() or None,
+         (data.get("customer_phone") or "").strip() or None, t["subtotal"], t["discount"], t["shipping"], t["total"],
+         t["cogs"], t["commission"], paid, data.get("account_id") or None, data.get("woo_order_id"),
+         data.get("woo_status"), (data.get("note") or "").strip() or None,
          _int(data.get("refunded"), "مبلغ برگشتی"), _int(data.get("fees"), "کارمزد", minimum=None),
          _int(data.get("tax"), "مالیات"), source, (data.get("receipt") or "").strip() or None,
          user["id"] if user else None, db.now(), db.now()))
     sale_id = cur.lastrowid
     if not code:
         con.execute("UPDATE sales SET code = ? WHERE id = ?", (f"S-{sale_id}", sale_id))
+    return sale_id
 
+
+def _book_lines(con, sale_id: int, items: list[dict], data: dict, user: dict | None, quiet: bool) -> dict[int, int]:
+    """Write the lines and take their stock; returns the stock left per product."""
     stocks = {}
     for it in items:
         con.execute("""INSERT INTO sale_items (sale_id, product_id, name, qty, unit_price, unit_cost, line_total, discount)
@@ -451,24 +439,47 @@ def create_sale(con, data: dict, user: dict | None, *, quiet: bool = False) -> i
             res = add_move(con, it["product_id"], -it["qty"], "sale", ref_type="sale", ref_id=sale_id,
                            user_id=user["id"] if user else None, quiet=quiet, date=_date(data.get("date")))
             stocks[it["product_id"]] = res["stock"]
+    return stocks
 
-    if commission:
-        com_account = (seller and seller["account_id"]) or account_id
+
+def _notify_sale(con, sale_id: int, data: dict, user: dict | None, channel: str, seller: dict | None, items: list[dict],
+                 stocks: dict[int, int], total: int, paid: int) -> None:
+    who = f" توسط {seller['name']}" if seller and channel != "website" else ""
+    cust = f" — {data.get('customer_name')}" if data.get("customer_name") else ""
+    title = f"🛍 فروش جدید ({CHANNELS[channel]}){who}"
+    body = f"{_items_summary(items, stocks)}\nجمع: {toman(total)}{cust}"
+    if not paid:
+        body += "\n(هنوز پرداخت نشده)"
+    notify.activity(con, "sale", title, body, user_id=user["id"] if user else None, level="success",
+                    link=f"#/erp/sales/{sale_id}", notify=True,
+                    bot="on_web_order" if channel == "website" else "on_sale")
+
+
+def create_sale(con, data: dict, user: dict | None, *, quiet: bool = False) -> int:
+    items_in = data.get("items") or []
+    if not items_in:
+        raise LedgerError("حداقل یک محصول به فروش اضافه کنید")
+    channel = data.get("channel") or "in_person"
+    if channel not in CHANNELS:
+        raise LedgerError("کانال فروش نامعتبر است")
+    seller_id = data.get("seller_id") or (user["id"] if user else None)
+    seller = db.one(con.execute("SELECT id, name, role, account_id, commission_pct FROM users WHERE id = ?",
+                                (seller_id,))) if seller_id else None
+    items = _normalise_items(con, items_in)
+    t = _sale_totals(data, items, seller)
+    paid = 1 if data.get("paid", True) else 0
+
+    sale_id = _insert_sale(con, data, user, channel, seller_id, t, paid)
+    stocks = _book_lines(con, sale_id, items, data, user, quiet)
+    if t["commission"]:
         con.execute("""INSERT INTO expenses (code, date, category, description, amount, account_id, sale_id, created_by, created_at)
                        VALUES (?, ?, 'پورسانت فروش', ?, ?, ?, ?, ?, ?)""",
-                    (f"COM-{sale_id}", _date(data.get("date")), f"پورسانت {seller['name']} برای فروش {code or f'S-{sale_id}'}",
-                     commission, com_account, sale_id, user["id"] if user else None, db.now()))
-
+                    (f"COM-{sale_id}", _date(data.get("date")),
+                     f"پورسانت {seller['name']} برای فروش {data.get('code') or f'S-{sale_id}'}", t["commission"],
+                     (seller and seller["account_id"]) or data.get("account_id") or None, sale_id,
+                     user["id"] if user else None, db.now()))
     if not quiet:
-        who = f" توسط {seller['name']}" if seller and channel != "website" else ""
-        cust = f" — {data.get('customer_name')}" if data.get("customer_name") else ""
-        title = f"🛍 فروش جدید ({CHANNELS[channel]}){who}"
-        body = f"{_items_summary(items, stocks)}\nجمع: {toman(total)}{cust}"
-        if not paid:
-            body += "\n(هنوز پرداخت نشده)"
-        notify.activity(con, "sale", title, body, user_id=user["id"] if user else None, level="success",
-                        link=f"#/erp/sales/{sale_id}", notify=True,
-                        bot="on_web_order" if channel == "website" else "on_sale")
+        _notify_sale(con, sale_id, data, user, channel, seller, items, stocks, t["total"], paid)
     notify.publish_after(con, {"type": "refresh", "scope": "sales"})
     return sale_id
 
@@ -486,9 +497,10 @@ def void_sale(con, sale_id: int, user: dict | None, reason: str = "", *, restock
     for it in con.execute("SELECT * FROM sale_items WHERE sale_id = ?", (sale_id,)).fetchall():
         if it["product_id"]:
             state = get_product(con, it["product_id"])["woo_state"]
-            add_move(con, it["product_id"], it["qty"], "sale_void", unit_cost=it["unit_cost"], ref_type="sale",
-                     ref_id=sale_id, note="برگشت/ابطال فروش", user_id=user["id"] if user else None, quiet=True,
-                     date=sale["date"])
+            # unvalued when the goods stay gone (no shift of the average); the write-off below carries the value
+            add_move(con, it["product_id"], it["qty"], "sale_void", unit_cost=it["unit_cost"] if restock else None,
+                     ref_type="sale", ref_id=sale_id, note="برگشت/ابطال فروش", user_id=user["id"] if user else None,
+                     quiet=True, date=sale["date"])
             if not restock:
                 add_move(con, it["product_id"], -it["qty"], "adjust", unit_cost=it["unit_cost"], ref_type="sale",
                          ref_id=sale_id, note="کالا برنگشت: سفارش تکمیل‌شده در سایت حذف شد", quiet=True)
@@ -579,7 +591,7 @@ def update_sale(con, sale_id: int, data: dict, user: dict) -> None:
         con.execute(f"UPDATE sales SET {', '.join(sets)}, updated_at = ? WHERE id = ?", (*args, db.now(), sale_id))
         if "date" in data:
             con.execute("UPDATE expenses SET date = ? WHERE sale_id = ?", (_date(data["date"]), sale_id))
-        if "seller_id" in data and sale["status"] == "done":      # the commission follows the new seller
+        if "seller_id" in data and sale["status"] == "done" and int(data["seller_id"] or 0) != (sale["seller_id"] or 0):  # only a new seller
             sale = db.one(con.execute("SELECT * FROM sales WHERE id = ?", (sale_id,)))
             seller = db.one(con.execute("SELECT name, account_id, commission_pct FROM users WHERE id = ?",
                                         (sale["seller_id"],))) if sale["seller_id"] else None

@@ -45,7 +45,7 @@ def is_admin(user: dict) -> bool:
 
 def seller_view_product(user: dict, p: dict) -> dict:
     """Sellers see the sellable columns only (no cost, supplier or margin figures)."""
-    return p if is_admin(user) else {k: p[k] for k in SELLER_PRODUCT_FIELDS}
+    return p if is_admin(user) else {k: p.get(k) for k in SELLER_PRODUCT_FIELDS}
 
 
 def sale_scope(user: dict, requested_seller_id: int = 0) -> int:
@@ -80,7 +80,8 @@ def sale_body_for(user: dict, body: dict) -> dict:
         body.pop(k, None)
     for it in body.get("items") or []:
         if isinstance(it, dict):
-            it.pop("unit_cost", None)
+            for k in ("unit_cost", "line_total", "keep_name"):
+                it.pop(k, None)
     return body
 
 

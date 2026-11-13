@@ -61,78 +61,89 @@ class SaleFlow(Flow):
                      + ("، یا از پرفروش‌ها انتخاب کنید:" if pop else ":"), _product_buttons(pop))
 
     def handle(self, user, st, text=None, data=None) -> Reply:
-        step = st.get("step")
-        if step == "product":
-            pid = button_arg(data, "p")
-            if pid and pid.isdigit():
-                return self._pick(st, int(pid))
-            if data:
-                return Reply("نام محصول را بنویسید یا یکی از دکمه‌ها را بزنید.")
-            hits = _search(text or "")
-            if not hits:
-                return Reply("محصولی با این نام پیدا نشد. یک کلمه دیگر از نامش را بنویسید:")
-            if len(hits) == 1:
-                return self._pick(st, hits[0]["id"])
-            return Reply("کدام یکی؟", _product_buttons(hits))
-        if step == "qty":
-            q = button_arg(data, "q")
-            qty = int(q) if q and q.isdigit() else parse_int(text)
-            if not qty or qty < 1:
-                return Reply("تعداد را با عدد بنویسید (مثلاً ۲):")
-            st["cur"]["qty"] = qty
-            warn = f"\n⚠️ موجودی فقط {fa(st['cur']['stock'])} عدد است." if qty > st["cur"]["stock"] else ""
-            st["step"] = "price"
-            p = st["cur"]["price"]
-            return Reply(f"قیمت هر عدد؟{warn}\n(اگر فرق دارد، مبلغ را بنویسید؛ مثلاً ۴۸۰ هزار)",
-                         [[(f"✅ همان {toman(p)}", "pr:default")]] if p else [])
-        if step == "price":
-            price = st["cur"]["price"] if data == "pr:default" else parse_amount(text)
-            if price is None:                # 0 is allowed: a gift or a sample
-                return Reply("قیمت را با عدد بنویسید (مثلاً ۴۸۰۰۰۰ یا ۴۸۰ هزار؛ برای هدیه ۰):")
-            cur = st.pop("cur")
-            st["items"].append({"product_id": cur["id"], "name": cur["name"], "qty": cur["qty"], "unit_price": price})
-            st["step"] = "more"
-            return Reply(f"سبد:\n{_cart_text(st['items'])}", [[("➕ محصول دیگر", "more"), ("✔️ ادامه", "next")]])
-        if step == "more":
-            if data == "more":
-                st["step"] = "product"
-                return Reply("نام محصول بعدی را بنویسید:", _product_buttons(_popular()))
-            if text:                         # typed the next product's name instead of tapping ➕
-                st["step"] = "product"
-                return self.handle(user, st, text=text)
-            if data != "next":
-                return Reply("«➕ محصول دیگر» یا «✔️ ادامه» را بزنید.")
-            st["step"] = "channel"
-            return Reply("از کدام کانال فروخته شد؟",
-                         [[(ledger.CHANNELS[c], f"ch:{c}") for c in SALE_CHANNELS[i:i + 2]] for i in range(0, len(SALE_CHANNELS), 2)])
-        if step == "channel":
-            channel = button_arg(data, "ch")
-            if channel not in SALE_CHANNELS:
-                return Reply("یکی از دکمه‌ها را بزنید.")
-            st["channel"] = channel
-            st["step"] = "customer"
-            return Reply("نام مشتری؟ (اختیاری)", [[("رد کردن", "skip")]])
-        if step == "customer":
-            st["customer"] = "" if data == "skip" else (text or "").strip()[:80]
+        step = getattr(self, f"_step_{st.get('step')}", None)
+        if step is None:
+            return Reply("یکی از دکمه‌ها را بزنید.")
+        return step(user, st, text, data)
+
+    def _step_product(self, user, st, text, data) -> Reply:
+        pid = button_arg(data, "p")
+        if pid and pid.isdigit():
+            return self._pick(st, int(pid))
+        if data:
+            return Reply("نام محصول را بنویسید یا یکی از دکمه‌ها را بزنید.")
+        hits = _search(text or "")
+        if not hits:
+            return Reply("محصولی با این نام پیدا نشد. یک کلمه دیگر از نامش را بنویسید:")
+        if len(hits) == 1:
+            return self._pick(st, hits[0]["id"])
+        return Reply("کدام یکی؟", _product_buttons(hits))
+
+    def _step_qty(self, user, st, text, data) -> Reply:
+        q = button_arg(data, "q")
+        qty = int(q) if q and q.isdigit() else parse_int(text)
+        if not qty or qty < 1:
+            return Reply("تعداد را با عدد بنویسید (مثلاً ۲):")
+        st["cur"]["qty"] = qty
+        warn = f"\n⚠️ موجودی فقط {fa(st['cur']['stock'])} عدد است." if qty > st["cur"]["stock"] else ""
+        st["step"] = "price"
+        p = st["cur"]["price"]
+        return Reply(f"قیمت هر عدد؟{warn}\n(اگر فرق دارد، مبلغ را بنویسید؛ مثلاً ۴۸۰ هزار)",
+                     [[(f"✅ همان {toman(p)}", "pr:default")]] if p else [])
+
+    def _step_price(self, user, st, text, data) -> Reply:
+        price = st["cur"]["price"] if data == "pr:default" else parse_amount(text)
+        if price is None:                # 0 is allowed: a gift or a sample
+            return Reply("قیمت را با عدد بنویسید (مثلاً ۴۸۰۰۰۰ یا ۴۸۰ هزار؛ برای هدیه ۰):")
+        cur = st.pop("cur")
+        st["items"].append({"product_id": cur["id"], "name": cur["name"], "qty": cur["qty"], "unit_price": price})
+        st["step"] = "more"
+        return Reply(f"سبد:\n{_cart_text(st['items'])}", [[("➕ محصول دیگر", "more"), ("✔️ ادامه", "next")]])
+
+    def _step_more(self, user, st, text, data) -> Reply:
+        if data == "more":
+            st["step"] = "product"
+            return Reply("نام محصول بعدی را بنویسید:", _product_buttons(_popular()))
+        if text:                         # typed the next product's name instead of tapping ➕
+            st["step"] = "product"
+            return self.handle(user, st, text=text)
+        if data != "next":
+            return Reply("«➕ محصول دیگر» یا «✔️ ادامه» را بزنید.")
+        st["step"] = "channel"
+        return Reply("از کدام کانال فروخته شد؟",
+                     [[(ledger.CHANNELS[c], f"ch:{c}") for c in SALE_CHANNELS[i:i + 2]] for i in range(0, len(SALE_CHANNELS), 2)])
+
+    def _step_channel(self, user, st, text, data) -> Reply:
+        channel = button_arg(data, "ch")
+        if channel not in SALE_CHANNELS:
+            return Reply("یکی از دکمه‌ها را بزنید.")
+        st["channel"] = channel
+        st["step"] = "customer"
+        return Reply("نام مشتری؟ (اختیاری)", [[("رد کردن", "skip")]])
+
+    def _step_customer(self, user, st, text, data) -> Reply:
+        st["customer"] = "" if data == "skip" else (text or "").strip()[:80]
+        return self._confirm(st)
+
+    def _step_discount(self, user, st, text, data) -> Reply:
+        amount = parse_amount(text)
+        subtotal = sum(i["qty"] * i["unit_price"] for i in st["items"])
+        if amount is None:
+            return Reply("مبلغ تخفیف را با عدد بنویسید (مثلاً ۵۰ هزار):")
+        if amount > subtotal:
+            return Reply(f"تخفیف از جمع فروش ({toman(subtotal)}) بیشتر است؛ مبلغ درست را بنویسید:")
+        st["discount"] = amount
+        return self._confirm(st)
+
+    def _step_confirm(self, user, st, text, data) -> Reply:
+        if data == "discount":
+            st["step"] = "discount"
+            return Reply("مبلغ کل تخفیف این فروش؟")
+        if data == "unpaid":
+            st["paid"] = not st.get("paid", True)
             return self._confirm(st)
-        if step == "discount":
-            amount = parse_amount(text)
-            subtotal = sum(i["qty"] * i["unit_price"] for i in st["items"])
-            if amount is None:
-                return Reply("مبلغ تخفیف را با عدد بنویسید (مثلاً ۵۰ هزار):")
-            if amount > subtotal:
-                return Reply(f"تخفیف از جمع فروش ({toman(subtotal)}) بیشتر است؛ مبلغ درست را بنویسید:")
-            st["discount"] = amount
-            return self._confirm(st)
-        if step == "confirm":
-            if data == "discount":
-                st["step"] = "discount"
-                return Reply("مبلغ کل تخفیف این فروش؟")
-            if data == "unpaid":
-                st["paid"] = not st.get("paid", True)
-                return self._confirm(st)
-            if data == "save":
-                return self._save(user, st)
+        if data == "save":
+            return self._save(user, st)
         return Reply("یکی از دکمه‌ها را بزنید.")
 
     def _pick(self, st, pid: int) -> Reply:
