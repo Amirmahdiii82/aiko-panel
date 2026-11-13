@@ -185,6 +185,79 @@ def _plans() -> list[dict]:
     return [json.loads(path.read_text(encoding="utf-8")) for path in COUNT_FILES]
 
 
+def _split_wholes(con, plan: dict, by_key: dict, system: dict) -> int:
+    """Products linked as a whole whose colors the count lists are split into those colors. Returns how many."""
+    split = 0
+    for parent in sorted({i["woo_id"] for i in plan["items"] if i["variation_id"]}):
+        whole = db.one(con.execute("""SELECT id FROM products WHERE active = 1 AND woo_id = ?
+                                      AND woo_variation_id IS NULL""", (parent,)))
+        colors = [i for i in plan["items"] if i["woo_id"] == parent and i["variation_id"]
+                  and (parent, i["variation_id"]) in by_key]
+        if whole and colors:
+            ledger.split_product(con, whole["id"], [{
+                "name": by_key[(parent, i["variation_id"])]["name"], "woo_variation_id": i["variation_id"],
+                "woo_name": by_key[(parent, i["variation_id"])]["name"], "image": by_key[(parent, i["variation_id"])].get("image"),
+                "price": by_key[(parent, i["variation_id"])].get("price"), "qty": i["qty"]} for i in colors], system)
+            split += 1
+    return split
+
+
+def _count_site_items(con, plan: dict) -> dict:
+    """Set stock (and cost) of each counted site product. Returns {changed, same, costed, missing}."""
+    changed = same = costed = 0
+    missing = []
+    for it in plan["items"]:
+        p = db.one(con.execute("""SELECT * FROM products WHERE active = 1 AND woo_id = ?
+                                  AND IFNULL(woo_variation_id, 0) = ?""", (it["woo_id"], it["variation_id"] or 0)))
+        if not p:
+            missing.append(it["name"])
+            continue
+        delta = it["qty"] - p["stock"]
+        if delta:
+            changed += 1
+            ledger.add_move(con, p["id"], delta, "adjust", unit_cost=p["avg_cost"] if delta > 0 else None,
+                            note=plan["label"], quiet=True)
+        else:
+            same += 1
+        if it.get("cost") is not None and it["cost"] != p["avg_cost"]:
+            ledger.update_product(con, p["id"], {"avg_cost": it["cost"]})      # also fills sale lines without a cost
+            costed += 1
+        con.execute("UPDATE products SET woo_counted = 1, woo_state = 'pending' WHERE id = ?", (p["id"],))
+    return {"changed": changed, "same": same, "costed": costed, "missing": missing}
+
+
+def _count_panel_only(con, plan: dict) -> tuple[int, int]:
+    """Items kept only in the panel (matched by name, created when new). Returns (changed, same)."""
+    changed = same = 0
+    for it in plan.get("panel_only") or []:
+        name = matching.normalize(it["name"])
+        p = next((r for r in db.rows(con.execute("SELECT * FROM products WHERE active = 1 AND woo_id IS NULL"))
+                  if matching.normalize(r["name"]) == name), None)
+        if p and p["stock"] == it["qty"]:
+            same += 1
+            continue
+        if p:
+            ledger.add_move(con, p["id"], it["qty"] - p["stock"], "adjust", note=plan["label"], quiet=True)
+        else:
+            ledger.create_product(con, {"name": it["name"].strip(), "stock": it["qty"]}, None, quiet=True)
+        changed += 1
+    return changed, same
+
+
+def _count_message(plan: dict, r: dict, tidied: dict) -> str:
+    panel_only = len(plan.get("panel_only") or [])
+    return (f"{ledger.fa(len(plan['items']))} کالای سایت"
+            + (f" و {ledger.fa(panel_only)} کالای انبار" if panel_only else "") + ": "
+            f"{ledger.fa(r['changed'])} عدد عوض شد، {ledger.fa(r['same'])} همان بود"
+            + (f"، قیمت خرید {ledger.fa(r['costed'])} کالا به‌روز شد" if r["costed"] else "")
+            + (f"، {ledger.fa(r['split'])} محصول به رنگ‌ها تفکیک شد" if r["split"] else "")
+            + (f"، {ledger.fa(len(tidied['merged']))} محصول تکراری با محصول سایت ادغام شد" if tidied["merged"] else "")
+            + (f"، {ledger.fa(len(tidied['retired']))} محصول قدیمی که در سایت نیست بایگانی شد (فروش‌هایش در گزارش‌ها می‌ماند)"
+               if tidied["retired"] else "")
+            + ". سایت هم همین اعداد را می‌گیرد."
+            + (f" پیدا نشد: {'، '.join(r['missing'][:5])}" if r["missing"] else ""))
+
+
 def apply_count(con, entries: list[dict]) -> dict | None:
     """A full hand count of the shop (counts/stock_count_*.json: site product/color ids → counted number and, optionally,
     unit cost; plus items only kept here; with "tidy", products not on the site are merged or retired first —
@@ -199,63 +272,17 @@ def apply_count(con, entries: list[dict]) -> dict | None:
         if plan["label"] in done or not wanted or sum(k in keys for k in wanted) < 0.8 * len(wanted):
             continue
         by_key = {(e["woo_id"], e["variation_id"]): e for e in entries}
-        system = {"id": None, "name": plan["label"]}
-        split = changed = same = costed = 0
         tidied = matching.tidy(con, plan["label"]) if plan.get("tidy") else {"merged": [], "retired": []}
-        for parent in sorted({i["woo_id"] for i in plan["items"] if i["variation_id"]}):
-            whole = db.one(con.execute("""SELECT id FROM products WHERE active = 1 AND woo_id = ?
-                                          AND woo_variation_id IS NULL""", (parent,)))
-            colors = [i for i in plan["items"] if i["woo_id"] == parent and i["variation_id"]
-                      and (parent, i["variation_id"]) in by_key]
-            if whole and colors:
-                ledger.split_product(con, whole["id"], [{
-                    "name": by_key[(parent, i["variation_id"])]["name"], "woo_variation_id": i["variation_id"],
-                    "woo_name": by_key[(parent, i["variation_id"])]["name"], "image": by_key[(parent, i["variation_id"])].get("image"),
-                    "price": by_key[(parent, i["variation_id"])].get("price"), "qty": i["qty"]} for i in colors], system)
-                split += 1
-        missing = []
-        for it in plan["items"]:
-            p = db.one(con.execute("""SELECT * FROM products WHERE active = 1 AND woo_id = ?
-                                      AND IFNULL(woo_variation_id, 0) = ?""", (it["woo_id"], it["variation_id"] or 0)))
-            if not p:
-                missing.append(it["name"])
-                continue
-            delta = it["qty"] - p["stock"]
-            if delta:
-                changed += 1
-                ledger.add_move(con, p["id"], delta, "adjust", unit_cost=p["avg_cost"] if delta > 0 else None,
-                                note=plan["label"], quiet=True)
-            else:
-                same += 1
-            if it.get("cost") is not None and it["cost"] != p["avg_cost"]:
-                ledger.update_product(con, p["id"], {"avg_cost": it["cost"]})      # also fills sale lines without a cost
-                costed += 1
-            con.execute("UPDATE products SET woo_counted = 1, woo_state = 'pending' WHERE id = ?", (p["id"],))
-        for it in plan.get("panel_only") or []:
-            name = matching.normalize(it["name"])
-            p = next((r for r in db.rows(con.execute("SELECT * FROM products WHERE active = 1 AND woo_id IS NULL"))
-                      if matching.normalize(r["name"]) == name), None)
-            if p and p["stock"] != it["qty"]:
-                ledger.add_move(con, p["id"], it["qty"] - p["stock"], "adjust", note=plan["label"], quiet=True)
-            elif not p:
-                ledger.create_product(con, {"name": it["name"].strip(), "stock": it["qty"]}, None, quiet=True)
-            changed += 1
+        split = _split_wholes(con, plan, by_key, {"id": None, "name": plan["label"]})
+        r = _count_site_items(con, plan)
+        p_changed, p_same = _count_panel_only(con, plan)
+        r["changed"] += p_changed
+        r["same"] += p_same
         db.set_setting("stock_counts_applied", [*done, plan["label"]], con)
-        panel_only = len(plan.get("panel_only") or [])
-        notify.activity(con, "stock_count", f"📋 {plan['label']} ثبت شد",
-                        f"{ledger.fa(len(plan['items']))} کالای سایت"
-                        + (f" و {ledger.fa(panel_only)} کالای انبار" if panel_only else "") + ": "
-                        f"{ledger.fa(changed)} عدد عوض شد، {ledger.fa(same)} همان بود"
-                        + (f"، قیمت خرید {ledger.fa(costed)} کالا به‌روز شد" if costed else "")
-                        + (f"، {ledger.fa(split)} محصول به رنگ‌ها تفکیک شد" if split else "")
-                        + (f"، {ledger.fa(len(tidied['merged']))} محصول تکراری با محصول سایت ادغام شد" if tidied["merged"] else "")
-                        + (f"، {ledger.fa(len(tidied['retired']))} محصول قدیمی که در سایت نیست بایگانی شد (فروش‌هایش در گزارش‌ها می‌ماند)"
-                           if tidied["retired"] else "")
-                        + ". سایت هم همین اعداد را می‌گیرد."
-                        + (f" پیدا نشد: {'، '.join(missing[:5])}" if missing else ""),
-                        level="success" if not missing else "warning", link="#/erp/site", notify=True)
-        result = {"label": plan["label"], "changed": changed, "same": same, "costed": costed, "split": split,
-                  "missing": missing, **tidied}
+        notify.activity(con, "stock_count", f"📋 {plan['label']} ثبت شد", _count_message(plan, {**r, "split": split}, tidied),
+                        level="success" if not r["missing"] else "warning", link="#/erp/site", notify=True)
+        result = {"label": plan["label"], "changed": r["changed"], "same": r["same"], "costed": r["costed"],
+                  "split": split, "missing": r["missing"], **tidied}
     return result
 
 

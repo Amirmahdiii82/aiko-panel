@@ -94,6 +94,108 @@ def _local_ts(order: dict) -> str:
     return f"{raw}{TEHRAN_OFFSET}" if len(raw) == 19 else db.now()
 
 
+def _create_sale(con, order: dict, fig: dict, status: str, modified, catalog, quiet: bool) -> str:
+    """A counted order with no sale yet: build the lines, replace a hand-made twin if there is one, create the sale."""
+    oid = order["id"]
+    items, created_products = _items(con, fig, catalog)
+    if not items:
+        return "empty"
+    created = (order.get("date_created") or db.today())[:10]
+    amount = sum(i["line_total"] - i["discount"] for i in items)
+    twin = matching.find_twin(con, created, {i["product_id"] for i in items if i["product_id"]}, amount)
+    replaced = None
+    if twin:
+        # keep the purchase cost the sheet knew for each product; everything else comes from the site
+        old = ledger.void_replaced(con, twin["id"], f"جایگزین با سفارش سایت WEB-{order.get('number') or oid}")
+        costs = {i["product_id"]: i["unit_cost"] for i in old if i["product_id"] and i["unit_cost"]}
+        for it in items:
+            if it["product_id"] in costs:
+                it["unit_cost"] = costs[it["product_id"]]
+        replaced = twin["code"]
+    billing = order.get("billing") or {}
+    account = (db.get_setting("channel_accounts", {}, con) or {}).get("website")
+    number = order.get("number") or oid
+    note = f"سفارش سایت #{number} — {order.get('payment_method_title') or ''}".strip(" —")
+    if replaced:
+        note += f" (جایگزین {replaced} که دستی/از اکسل ثبت شده بود)"
+    sale_id = ledger.create_sale(con, {
+        "code": f"WEB-{number}", "date": created, "channel": "website", "source": "site",
+        "customer_name": " ".join(filter(None, [billing.get("first_name"), billing.get("last_name")])),
+        "customer_phone": billing.get("phone"), "items": items,
+        "discount": fig["discount"], "shipping": fig["shipping"], "total": fig["total"],
+        "refunded": fig["refunded"], "fees": fig["fees"], "tax": fig["tax"],
+        "paid": status != "on-hold", "account_id": account, "woo_order_id": oid, "woo_status": status,
+        "note": note,
+    }, None, quiet=quiet)
+    con.execute("UPDATE sales SET woo_modified = ?, woo_lines = ? WHERE id = ?", (modified, _sig(fig), sale_id))
+    if quiet:
+        ts = _local_ts(order)
+        con.execute("UPDATE sales SET created_at = ?, updated_at = ? WHERE id = ?", (ts, ts, sale_id))
+        con.execute("UPDATE stock_moves SET created_at = ? WHERE ref_type = 'sale' AND ref_id = ?", (ts, sale_id))
+    elif created_products:
+        notify.activity(con, "sync_warning", "سفارش سایت محصول تازه‌ای داشت که در انبار ساخته شد",
+                        "قیمت خرید این محصول را در انبار وارد کنید تا سود این فروش درست حساب شود.",
+                        level="warning", link=f"#/erp/sales/{sale_id}", notify=True)
+    if not quiet:            # past orders get theirs from "send old receipts" (Settings → Google Drive)
+        con.after_commit.append(lambda: receipts.website_invoice(sale_id))
+    return "replaced" if replaced else "created"
+
+
+def _void_for_cancelled(con, existing: dict, status: str, modified) -> str:
+    """The order was cancelled/trashed on the site: void the sale (restock unless Woo itself did not)."""
+    ledger.void_sale(con, existing["id"], None, "سفارش در سایت حذف شد" if status == "trash" else f"سفارش در سایت «{status}» شد",
+                     restock=not (status == "trash" and existing["woo_status"] == "completed"))   # Woo does not restock either
+    if status == "trash" and not modified:       # a delete carries no time: a late older update must not revive it
+        modified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    con.execute("UPDATE sales SET woo_status = ?, woo_modified = COALESCE(?, woo_modified) WHERE id = ?",
+                (status, modified, existing["id"]))
+    return "voided"
+
+
+def _update_sale(con, existing: dict, order: dict, fig: dict, status: str, modified, catalog, quiet: bool) -> str:
+    """The sale exists and the order changed: rebuild lines when the site's lines changed, then sync status and money."""
+    revived = status in COUNTED and existing["status"] == "void" and bool(fig["lines"])
+    sig, stored, rebuilt = _sig(fig), existing["woo_lines"], False
+    if status in COUNTED and fig["lines"] and (revived or (existing["status"] == "done" and stored != sig)):
+        items, _ = _items(con, fig, catalog)          # only now: re-mapping may link or create products
+        old_items = db.rows(con.execute("SELECT * FROM sale_items WHERE sale_id = ?", (existing["id"],)))
+        # a sale from before woo_lines was kept has nothing to compare with: its panel lines decide, once
+        rebuilt = bool(items) and (revived or stored is not None or _key(items) != _key(old_items))
+    if rebuilt:
+        costs = {i["product_id"]: i["unit_cost"] for i in old_items if i["product_id"] and i["unit_cost"]}
+        for it in items:
+            it["unit_cost"] = costs.get(it["product_id"])
+        ledger.replace_sale_lines(con, existing["id"], items)       # same sale id and code; stock follows the new lines
+        con.execute("UPDATE sales SET discount = ? WHERE id = ?", (fig["discount"], existing["id"]))
+        existing = {**existing, "status": "done"}
+        if not quiet:
+            notify.activity(con, "sync_warning", f"سفارش سایت {existing['code']} در سایت ویرایش شد",
+                            "اقلام فروش و موجودی طبق سفارش جدید اصلاح شد." if not revived else
+                            "سفارش لغوشده دوباره فعال شد؛ فروش دوباره شمرده و از موجودی کم شد.",
+                            level="warning", link=f"#/erp/sales/{existing['id']}", notify=True)
+    elif status in COUNTED and existing["status"] == "void" and not quiet:
+        notify.activity(con, "sync_warning", f"سفارش لغوشده {existing['code']} در سایت دوباره فعال شد",
+                        "سفارش اقلام نداشت؛ لطفاً بررسی کنید و در صورت نیاز فروش را دوباره ثبت کنید.",
+                        level="warning", link=f"#/erp/sales/{existing['id']}", notify=True)
+    paid = 1 if status in ("processing", "completed") else existing["paid"]
+    changed_money = not rebuilt and existing["status"] == "done" and (fig["total"], fig["refunded"]) != (existing["total"], existing["refunded"])
+    con.execute("""UPDATE sales SET woo_status = ?, paid = ?, total = ?, refunded = ?, shipping = ?, fees = ?, tax = ?,
+                   woo_modified = COALESCE(?, woo_modified), updated_at = ?,
+                   woo_lines = ? WHERE id = ?""",
+                (status, paid, fig["total"] if existing["status"] == "done" else existing["total"], fig["refunded"],
+                 fig["shipping"], fig["fees"], fig["tax"], modified, db.now(),
+                 sig if existing["status"] == "done" and status in COUNTED and fig["lines"] else stored, existing["id"]))
+    if changed_money and not quiet:
+        notify.activity(con, "sync_warning", f"مبلغ سفارش سایت {existing['code']} تغییر کرد",
+                        f"{ledger.toman(existing['total'])} ← {ledger.toman(fig['total'])}"
+                        + (f" (برگشت وجه {ledger.toman(fig['refunded'])})" if fig["refunded"] else ""),
+                        level="warning", link=f"#/erp/sales/{existing['id']}", notify=True)
+    if changed_money or rebuilt:            # a refund or a changed order: a new invoice replaces the old one
+        con.after_commit.append(lambda: receipts.website_invoice(existing["id"]))
+    notify.publish_after(con, {"type": "refresh", "scope": "sales"})
+    return "updated"
+
+
 def process_order(order: dict, *, quiet: bool = False, catalog: dict | None = None) -> str:
     """Create, update or void the sale that mirrors one WooCommerce order. Returns what happened.
     `quiet` (history import): no bot messages or stock alerts, and the sale keeps the order's own time."""
@@ -107,101 +209,15 @@ def process_order(order: dict, *, quiet: bool = False, catalog: dict | None = No
         if existing and modified and existing["woo_modified"] and modified < existing["woo_modified"]:
             return "stale"            # an older payload (a late webhook) must not undo a newer state
         if status in COUNTED and not existing:
-            items, created_products = _items(con, fig, catalog)
-            if not items:
-                return "empty"
-            created = (order.get("date_created") or db.today())[:10]
-            amount = sum(i["line_total"] - i["discount"] for i in items)
-            twin = matching.find_twin(con, created, {i["product_id"] for i in items if i["product_id"]}, amount)
-            replaced = None
-            if twin:
-                # keep the purchase cost the sheet knew for each product; everything else comes from the site
-                old = ledger.void_replaced(con, twin["id"], f"جایگزین با سفارش سایت WEB-{order.get('number') or oid}")
-                costs = {i["product_id"]: i["unit_cost"] for i in old if i["product_id"] and i["unit_cost"]}
-                for it in items:
-                    if it["product_id"] in costs:
-                        it["unit_cost"] = costs[it["product_id"]]
-                replaced = twin["code"]
-            billing = order.get("billing") or {}
-            account = (db.get_setting("channel_accounts", {}, con) or {}).get("website")
-            number = order.get("number") or oid
-            note = f"سفارش سایت #{number} — {order.get('payment_method_title') or ''}".strip(" —")
-            if replaced:
-                note += f" (جایگزین {replaced} که دستی/از اکسل ثبت شده بود)"
-            sale_id = ledger.create_sale(con, {
-                "code": f"WEB-{number}", "date": created, "channel": "website", "source": "site",
-                "customer_name": " ".join(filter(None, [billing.get("first_name"), billing.get("last_name")])),
-                "customer_phone": billing.get("phone"), "items": items,
-                "discount": fig["discount"], "shipping": fig["shipping"], "total": fig["total"],
-                "refunded": fig["refunded"], "fees": fig["fees"], "tax": fig["tax"],
-                "paid": status != "on-hold", "account_id": account, "woo_order_id": oid, "woo_status": status,
-                "note": note,
-            }, None, quiet=quiet)
-            con.execute("UPDATE sales SET woo_modified = ?, woo_lines = ? WHERE id = ?", (modified, _sig(fig), sale_id))
-            if quiet:
-                ts = _local_ts(order)
-                con.execute("UPDATE sales SET created_at = ?, updated_at = ? WHERE id = ?", (ts, ts, sale_id))
-                con.execute("UPDATE stock_moves SET created_at = ? WHERE ref_type = 'sale' AND ref_id = ?", (ts, sale_id))
-            elif created_products:
-                notify.activity(con, "sync_warning", "سفارش سایت محصول تازه‌ای داشت که در انبار ساخته شد",
-                                "قیمت خرید این محصول را در انبار وارد کنید تا سود این فروش درست حساب شود.",
-                                level="warning", link=f"#/erp/sales/{sale_id}", notify=True)
-            if not quiet:            # past orders get theirs from "send old receipts" (Settings → Google Drive)
-                con.after_commit.append(lambda: receipts.website_invoice(sale_id))
-            return "replaced" if replaced else "created"
+            return _create_sale(con, order, fig, status, modified, catalog, quiet)
         if not existing:
             return "ignored"
         if status in CANCELLED and existing["status"] == "done":
-            ledger.void_sale(con, existing["id"], None, "سفارش در سایت حذف شد" if status == "trash" else f"سفارش در سایت «{status}» شد",
-                             restock=not (status == "trash" and existing["woo_status"] == "completed"))   # Woo does not restock either
-            if status == "trash" and not modified:       # a delete carries no time: a late older update must not revive it
-                modified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-            con.execute("UPDATE sales SET woo_status = ?, woo_modified = COALESCE(?, woo_modified) WHERE id = ?",
-                        (status, modified, existing["id"]))
-            return "voided"
+            return _void_for_cancelled(con, existing, status, modified)
         if status in CANCELLED and existing["status"] == "void" and not order.get("line_items"):  # a repeated trash/delete: no figures to apply
             con.execute("UPDATE sales SET woo_status = ? WHERE id = ?", (status, existing["id"]))
             return "unchanged"
-        revived = status in COUNTED and existing["status"] == "void" and bool(fig["lines"])
-        sig, stored, rebuilt = _sig(fig), existing["woo_lines"], False
-        if status in COUNTED and fig["lines"] and (revived or (existing["status"] == "done" and stored != sig)):
-            items, _ = _items(con, fig, catalog)          # only now: re-mapping may link or create products
-            old_items = db.rows(con.execute("SELECT * FROM sale_items WHERE sale_id = ?", (existing["id"],)))
-            # a sale from before woo_lines was kept has nothing to compare with: its panel lines decide, once
-            rebuilt = bool(items) and (revived or stored is not None or _key(items) != _key(old_items))
-        if rebuilt:
-            costs = {i["product_id"]: i["unit_cost"] for i in old_items if i["product_id"] and i["unit_cost"]}
-            for it in items:
-                it["unit_cost"] = costs.get(it["product_id"])
-            ledger.replace_sale_lines(con, existing["id"], items)       # same sale id and code; stock follows the new lines
-            con.execute("UPDATE sales SET discount = ? WHERE id = ?", (fig["discount"], existing["id"]))
-            existing = {**existing, "status": "done"}
-            if not quiet:
-                notify.activity(con, "sync_warning", f"سفارش سایت {existing['code']} در سایت ویرایش شد",
-                                "اقلام فروش و موجودی طبق سفارش جدید اصلاح شد." if not revived else
-                                "سفارش لغوشده دوباره فعال شد؛ فروش دوباره شمرده و از موجودی کم شد.",
-                                level="warning", link=f"#/erp/sales/{existing['id']}", notify=True)
-        elif status in COUNTED and existing["status"] == "void" and not quiet:
-            notify.activity(con, "sync_warning", f"سفارش لغوشده {existing['code']} در سایت دوباره فعال شد",
-                            "سفارش اقلام نداشت؛ لطفاً بررسی کنید و در صورت نیاز فروش را دوباره ثبت کنید.",
-                            level="warning", link=f"#/erp/sales/{existing['id']}", notify=True)
-        paid = 1 if status in ("processing", "completed") else existing["paid"]
-        changed_money = not rebuilt and existing["status"] == "done" and (fig["total"], fig["refunded"]) != (existing["total"], existing["refunded"])
-        con.execute("""UPDATE sales SET woo_status = ?, paid = ?, total = ?, refunded = ?, shipping = ?, fees = ?, tax = ?,
-                       woo_modified = COALESCE(?, woo_modified), updated_at = ?,
-                       woo_lines = ? WHERE id = ?""",
-                    (status, paid, fig["total"] if existing["status"] == "done" else existing["total"], fig["refunded"],
-                     fig["shipping"], fig["fees"], fig["tax"], modified, db.now(),
-                     sig if existing["status"] == "done" and status in COUNTED and fig["lines"] else stored, existing["id"]))
-        if changed_money and not quiet:
-            notify.activity(con, "sync_warning", f"مبلغ سفارش سایت {existing['code']} تغییر کرد",
-                            f"{ledger.toman(existing['total'])} ← {ledger.toman(fig['total'])}"
-                            + (f" (برگشت وجه {ledger.toman(fig['refunded'])})" if fig["refunded"] else ""),
-                            level="warning", link=f"#/erp/sales/{existing['id']}", notify=True)
-        if changed_money or rebuilt:            # a refund or a changed order: a new invoice replaces the old one
-            con.after_commit.append(lambda: receipts.website_invoice(existing["id"]))
-        notify.publish_after(con, {"type": "refresh", "scope": "sales"})
-        return "updated"
+        return _update_sale(con, existing, order, fig, status, modified, catalog, quiet)
 
 
 _warned: set = set()      # order ids already reported as failing: one warning, not one per tick

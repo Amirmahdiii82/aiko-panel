@@ -202,7 +202,7 @@ def test_hand_count_message_counts_an_unchanged_panel_only_item_as_changed(owner
           panel_only=[{"name": "کیف", "qty": 4}])
     with db.tx() as con:
         result = stock.apply_count(con, [{"woo_id": 10, "variation_id": None}])
-    assert result["changed"] == 1 and result["same"] == 1      # BUG-27: pinned current (wrong) value (changed should be 0)
+    assert result["changed"] == 0 and result["same"] == 2      # BUG-27: an unchanged panel-only item is not a change
 
 
 # ---------------------------------------------------------------- sync cycle against fake_woo
