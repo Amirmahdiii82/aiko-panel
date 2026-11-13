@@ -465,7 +465,9 @@ def create_sale(con, data: dict, user: dict | None, *, quiet: bool = False) -> i
     return sale_id
 
 
-def void_sale(con, sale_id: int, user: dict | None, reason: str = "") -> None:
+def void_sale(con, sale_id: int, user: dict | None, reason: str = "", *, restock: bool = True) -> None:
+    """`restock=False`: the goods did not come back (a completed site order deleted on the site). The sale is gone,
+    the goods are written off at the cost they were sold at (P&L «کسری و ضایعات انبار»), stock and the site stay as they are."""
     sale = db.one(con.execute("SELECT * FROM sales WHERE id = ?", (sale_id,)))
     if not sale:
         raise LedgerError("فروش پیدا نشد")
@@ -475,11 +477,22 @@ def void_sale(con, sale_id: int, user: dict | None, reason: str = "") -> None:
                 (f"[ابطال: {reason}]" if reason else "[ابطال]", db.now(), sale_id))
     for it in con.execute("SELECT * FROM sale_items WHERE sale_id = ?", (sale_id,)).fetchall():
         if it["product_id"]:
+            state = get_product(con, it["product_id"])["woo_state"]
             add_move(con, it["product_id"], it["qty"], "sale_void", unit_cost=it["unit_cost"], ref_type="sale",
                      ref_id=sale_id, note="برگشت/ابطال فروش", user_id=user["id"] if user else None, quiet=True,
                      date=sale["date"])
+            if not restock:
+                add_move(con, it["product_id"], -it["qty"], "adjust", unit_cost=it["unit_cost"], ref_type="sale",
+                         ref_id=sale_id, note="کالا برنگشت: سفارش تکمیل‌شده در سایت حذف شد", quiet=True)
+                con.execute("UPDATE products SET woo_state = ? WHERE id = ?", (state, it["product_id"]))   # same number: nothing to push
     con.execute("DELETE FROM expenses WHERE sale_id = ?", (sale_id,))
     who = user["name"] if user else "سایت"
+    if not restock:
+        notify.activity(con, "sale_void", f"سفارش تکمیل‌شده {sale['code'].removeprefix('WEB-')} در سایت حذف شد؛ فروش بدون برگرداندن کالا باطل شد",
+                        "فروش باطل شد ولی کالا به انبار برنگشت (ووکامرس هم برنمی‌گرداند)؛ بهای کالا در «کسری و ضایعات انبار» آمد.",
+                        level="warning", link=f"#/erp/sales/{sale_id}", notify=True)
+        notify.publish_after(con, {"type": "refresh", "scope": "sales"})
+        return
     notify.activity(con, "sale_void", f"↩️ فروش {sale['code']} باطل شد",
                     f"{toman(sale['total'])} — کالاها به انبار برگشت. ({who}{'، ' + reason if reason else ''})",
                     user_id=user["id"] if user else None, level="warning", link=f"#/erp/sales/{sale_id}", notify=True)

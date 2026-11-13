@@ -18,6 +18,9 @@ CANCELLED = {"cancelled", "refunded", "failed", "trash"}       # trash: moved to
 TEHRAN_OFFSET = "+03:30"
 
 
+PULL_PAGES = 100          # pages of orders per run; a longer backlog continues at the next run from the saved cursor
+
+
 def _map_line(con, product_id: int, variation_id: int | None) -> dict | None:
     if variation_id:
         row = db.one(con.execute("""SELECT id, avg_cost FROM products WHERE active = 1 AND woo_id = ?
@@ -122,7 +125,8 @@ def process_order(order: dict, *, quiet: bool = False, catalog: dict | None = No
         if not existing:
             return "ignored"
         if status in CANCELLED and existing["status"] == "done":
-            ledger.void_sale(con, existing["id"], None, "سفارش در سایت حذف شد" if status == "trash" else f"سفارش در سایت «{status}» شد")
+            ledger.void_sale(con, existing["id"], None, "سفارش در سایت حذف شد" if status == "trash" else f"سفارش در سایت «{status}» شد",
+                             restock=not (status == "trash" and existing["woo_status"] == "completed"))   # Woo does not restock either
             con.execute("UPDATE sales SET woo_status = ? WHERE id = ?", (status, existing["id"]))
             return "voided"
         if status in CANCELLED and existing["status"] == "void" and not order.get("line_items"):  # a repeated trash/delete: no figures to apply
@@ -163,15 +167,30 @@ async def pull_orders(since_iso: str | None = None) -> dict:
     # a small overlap so an order modified during the previous request is never missed
     since_dt = datetime.fromisoformat(since.replace("Z", "+00:00")) - timedelta(minutes=2)
     counts: dict[str, int] = {}
-    async with client.Woo(s) as woo:
-        orders = await woo.paged("orders", {"modified_after": since_dt.strftime("%Y-%m-%dT%H:%M:%S"),
-                                            "dates_are_gmt": "true", "orderby": "date", "order": "asc",
-                                            "_fields": client.ORDER_FIELDS}, limit_pages=100)
     quiet = since_iso is not None            # reading history by hand: no message per old order
-    for order in orders:
-        result = await asyncio.to_thread(process_order, order, quiet=quiet)
-        counts[result] = counts.get(result, 0) + 1
-    client._save_woo({"last_order_sync": started.isoformat()})
-    if orders:
-        client.wlog("pull_orders", True, f"{len(orders)} سفارش بررسی شد: {counts}")
+    params = {"modified_after": since_dt.strftime("%Y-%m-%dT%H:%M:%S"), "dates_are_gmt": "true", "orderby": "modified",
+              "order": "asc", "_fields": client.ORDER_FIELDS, "per_page": 100}
+    seen, done = 0, False
+    async with client.Woo(s) as woo:
+        for page in range(1, PULL_PAGES + 1):
+            data, headers = await woo.request("GET", "orders", {**params, "page": page})
+            for order in data:
+                result = await asyncio.to_thread(process_order, order, quiet=quiet)
+                counts[result] = counts.get(result, 0) + 1
+            seen += len(data)
+            try:
+                done = page >= int(headers["x-wp-totalpages"])
+            except (KeyError, ValueError):
+                done = len(data) < 100
+            done = done or not data
+            if done:
+                break
+            # oldest change first: everything up to here is done, so a long backlog moves on even if a later page fails
+            modified = (data[-1].get("date_modified_gmt") or "")[:19]
+            if modified and not quiet:
+                client._save_woo({"last_order_sync": f"{modified}+00:00"})
+    if done:
+        client._save_woo({"last_order_sync": started.isoformat()})
+    if seen:
+        client.wlog("pull_orders", True, f"{seen} سفارش بررسی شد: {counts}" + ("" if done else " (ادامه در بررسی بعدی)"))
     return counts

@@ -110,7 +110,7 @@ function statusCard(st) {
         <span class="sync-orb ${c.errors ? "bad" : attention ? "paused" : ""}">${icon("refresh-cw")}</span>
         <div>
           <h2>${headline}</h2>
-          <p class="small muted mt8">${fa(c.ok || 0)} از ${fa(linked)} محصول وصل‌شده هماهنگ${c.checked_at ? ` — آخرین بررسی ${when(c.checked_at)}` : ""}${s.webhooks_at ? "، سفارش‌ها فوری می‌آیند" : ""}</p>
+          <p class="small muted mt8">${fa(c.ok || 0)} از ${fa(linked)} محصول وصل‌شده هماهنگ${c.checked_at ? ` — آخرین بررسی ${when(c.checked_at)}` : ""}${hooksOn(s) ? "، سفارش‌ها فوری می‌آیند" : ""}</p>
           ${attention ? html`<p class="small muted mt8">${fa(attention)} مورد در وضعیت خطا، حذف‌شده از سایت، بدون شمارش سایت یا نیازمند تفکیک رنگ است.</p>` : ""}
           ${c.unlinked ? html`<p class="small muted mt8">${fa(c.unlinked)} محصول فعال در پنل اتصال سایت ندارد؛ این عدد با ناموجودی انبار فرق دارد. <a href="#/erp/products?f=unlinked">دیدن محصولات بدون اتصال</a></p>` : ""}
           ${countStates.map((x) => html`<p class="small muted mt8">شمارش مرجع «${x.label}» (${fa(x.products)} ردیف، ${fa(x.units)} عدد): ${x.applied ? "اعمال شده و به سایت رفته" : `در انتظار بررسی کامل بعدی (${fa(x.recognised)} از ${fa(x.products)} ردیف در سایت پیدا شد)`}.</p>`)}
@@ -190,13 +190,16 @@ function linkedCard(cat) {
   </details>`;
 }
 
+// the real state from the panel's last check of the site's webhooks, not just "created once"
+const hooksOn = (s) => !!s.webhooks_at && !s.webhooks_error && Object.values(s.webhooks_status || {}).every((v) => v === "active");
+
 function advancedCard(st) {
   const s = st.settings, fs = st.full_sync || {};
   return html`<details class="card fold" ${fs.running ? "open" : ""}>
     <summary><h2>${icon("settings")} پیشرفته</h2></summary>
     <div class="stack s12 mt12">
       <div class="row between">
-        <div><b class="small">ثبت فوری سفارش‌ها (وب‌هوک)</b><div class="tiny muted">${s.webhooks_at ? `فعال — ${when(s.webhooks_at)}` : "خاموش؛ سفارش‌ها هر چند دقیقه بررسی می‌شوند"}</div></div>
+        <div><b class="small">ثبت فوری سفارش‌ها (وب‌هوک)</b><div class="tiny muted">${hooksOn(s) ? `فعال — ${when(s.webhooks_at)}` : s.webhooks_at ? "در بررسی آخر مشکل داشت؛ ساخت دوباره را بزنید" : "خاموش؛ سفارش‌ها هر چند دقیقه بررسی می‌شوند"}</div></div>
         <button class="btn xs soft" data-act="webhooks">${s.webhooks_at ? "ساخت دوباره" : "فعال کردن"}</button>
       </div>
       <div class="row between">

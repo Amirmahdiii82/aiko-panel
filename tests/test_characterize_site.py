@@ -225,7 +225,7 @@ def test_pull_orders_in_and_push_stock_out(fake_woo):
     assert [(r.method, r.path) for r in fake_woo.requests] == [("GET", "orders"), ("POST", "products/batch")]
     pull, push = fake_woo.requests
     assert pull.params["per_page"] == "100" and pull.params["page"] == "1"
-    assert pull.params["dates_are_gmt"] == "true" and pull.params["orderby"] == "date" and pull.params["order"] == "asc"
+    assert pull.params["dates_are_gmt"] == "true" and pull.params["orderby"] == "modified" and pull.params["order"] == "asc"
     assert pull.params["modified_after"][:2] == "20"
     assert push.json == {"update": [{"id": 10, "manage_stock": True, "stock_quantity": 2}]}
     assert push.auth.startswith("Basic ")

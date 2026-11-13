@@ -16,6 +16,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from ....core import config
 from .. import db, ledger, notify
 from . import client, matching, orders
 
@@ -44,7 +45,7 @@ def _now() -> float:
 def fresh_timers() -> dict:
     """-inf: the first full comparison (needed before anything is sent) is due as soon as the worker runs, however
     little time has passed since the machine booted (monotonic time starts at boot)."""
-    return {"check": float("-inf"), "full": float("-inf"), "pause": 0.0}
+    return {"check": float("-inf"), "full": float("-inf"), "pause": 0.0, "hooks": float("-inf")}
 
 
 _timers = fresh_timers()
@@ -67,8 +68,9 @@ ECHO_SECONDS = 60
 
 
 def _remember_pushed(woo_ids) -> None:
+    """Called per written product with the ids its webhook may carry: the product, and for a color its own id too."""
     now = _now()
-    _pushed.update(dict.fromkeys(woo_ids, now))
+    _pushed.update(dict.fromkeys(filter(None, woo_ids), now))
     for k in [k for k, t in _pushed.items() if now - t > ECHO_SECONDS]:
         del _pushed[k]
 
@@ -77,6 +79,7 @@ def is_own_echo(woo_id) -> bool:
     return _now() - _pushed.get(woo_id, float("-inf")) <= ECHO_SECONDS
 
 
+_retry_errors = True      # products whose last push failed are tried again once after each compare, not every tick
 _compared = False      # a full comparison (and any hand count) has run since the app started: sending is safe
 
 
@@ -151,8 +154,8 @@ def reconcile(con, entries: list[dict], *, parents=None, full: bool = False) -> 
             site, state = None, "pending" if p["woo_counted"] else "nocount"
         elif site == max(0, p["stock"]):
             state = "ok"                            # already the same: nothing to send
-        elif p["woo_state"] == "pending":
-            state = "pending"                       # a change here (or the hand count) about to be sent
+        elif p["woo_state"] in ("pending", "error"):
+            state = "pending"                       # a change here (or the hand count) about to be sent, or a failed send to retry
         else:
             state = "pending"
             report["corrected"].append(f"{p['name']} (سایت {ledger.fa(site)} ← پنل {ledger.fa(max(0, p['stock']))})")
@@ -271,7 +274,8 @@ async def refresh(*, full: bool = False, parents=None, changed_since: str | None
     """Read the site (all products, the given ones, or those changed since a moment) and compare. Website orders are
     read just before and just after, so a sale made meanwhile is already here when numbers are compared.
     The caller holds client.sync_lock()."""
-    global _compared
+    global _compared, _retry_errors
+    _retry_errors = True
     started_at = datetime.now(timezone.utc).replace(microsecond=0)
     await orders.pull_orders()
     async with client.Woo() as site:
@@ -306,14 +310,18 @@ async def push_pending() -> dict:
     s = client.settings()
     if not client.configured(s) or not _compared:
         return {"pushed": 0, "errors": 0}
+    global _retry_errors
+    states = ("pending", "error") if _retry_errors else ("pending",)
+    marks = ",".join("?" * len(states))
     with db.read() as con:
-        if not con.execute("""SELECT 1 FROM products WHERE active = 1 AND woo_id IS NOT NULL
-                              AND woo_state = 'pending' LIMIT 1""").fetchone():
+        if not con.execute(f"""SELECT 1 FROM products WHERE active = 1 AND woo_id IS NOT NULL
+                               AND woo_state IN ({marks}) LIMIT 1""", states).fetchone():
             return {"pushed": 0, "errors": 0}
     await orders.pull_orders()                 # a website order already on the site must be counted here first
     with db.read() as con:
-        todo = db.rows(con.execute("""SELECT * FROM products WHERE active = 1 AND woo_id IS NOT NULL
-                                      AND woo_state = 'pending' ORDER BY id LIMIT 300"""))
+        todo = db.rows(con.execute(f"""SELECT * FROM products WHERE active = 1 AND woo_id IS NOT NULL
+                                       AND woo_state IN ({marks}) ORDER BY id LIMIT 300""", states))
+    _retry_errors = False
     send = [p for p in todo if p["woo_manage"] or p["woo_counted"]]
     # never read, or not counted on the site (or a product with colors): read it again, which gives its real state
     touch(p["woo_id"] for p in todo if p not in send)
@@ -322,10 +330,11 @@ async def push_pending() -> dict:
     pushed = errors = 0
     async with client.Woo(s) as woo:
         async for chunk, results in client.batch_update(woo, send, lambda p: {"manage_stock": True, "stock_quantity": max(0, p["stock"])}):
-            _remember_pushed(p["woo_id"] for p in chunk)
             with db.tx() as con:
                 for p in chunk:
                     r = results.get(p["woo_variation_id"] or p["woo_id"]) or {"error": {"message": "پاسخی نیامد"}}
+                    if not r.get("error"):
+                        _remember_pushed((p["woo_id"], p["woo_variation_id"]))
                     if r.get("error"):
                         errors += 1
                         con.execute("UPDATE products SET woo_state = 'error', woo_error = ? WHERE id = ?",
@@ -358,6 +367,26 @@ async def _webhooks(url: str | None) -> None:
             await client.ensure_webhooks(url)
         except client.WooError as exc:
             client.wlog("webhooks", False, str(exc))
+
+
+HOOKS_EVERY = 24 * 3600
+
+
+async def _hooks_tick() -> None:
+    """At startup and then about daily: make sure the site's webhooks exist and are active (the site disables a
+    webhook after repeated failed deliveries). The result is kept in the settings for the site page."""
+    now = _now()
+    s = client.settings()
+    url = s.get("webhooks_url") or (f"{config.PUBLIC_URL}/api/erp/woo/webhook" if config.PUBLIC_URL else "")
+    if not url or now - _timers.get("hooks", float("-inf")) < HOOKS_EVERY:
+        return
+    _timers["hooks"] = now
+    try:
+        await client.ensure_webhooks(url)
+    except client.WooError as exc:
+        client.wlog("webhooks", False, str(exc))
+        client._save_woo({"webhooks_error": str(exc)})
+        _timers["hooks"] = now - HOOKS_EVERY + 3600        # try again in an hour
 
 
 async def sync_now(webhook_url: str | None = None) -> dict:
@@ -393,12 +422,12 @@ async def write_codes() -> dict:
     written, errors = [], []
     async with client.Woo() as site:
         async for chunk, results in client.batch_update(site, todo, lambda p: {"sku": p["sku"]}):
-            _remember_pushed(p["woo_id"] for p in chunk)
             for p in chunk:
                 r = results.get(p["woo_variation_id"] or p["woo_id"]) or {}
                 if r.get("error") or not r:
                     errors.append(f"{p['name']}: {(r.get('error') or {}).get('message') or 'پاسخی نیامد'}")
                 else:
+                    _remember_pushed((p["woo_id"], p["woo_variation_id"]))
                     written.append(p)
     if written:          # the stored catalogue knows the new codes right away
         done = {(p["woo_id"], p["woo_variation_id"]): p["sku"] for p in written}
@@ -467,6 +496,7 @@ async def worker() -> None:
         try:
             async with client.sync_lock():
                 await _tick(s)
+                await _hooks_tick()
         except client.WooError as exc:
             client.wlog("worker", False, str(exc))
             now = _now()           # the site is unreachable or refused: try again in two minutes

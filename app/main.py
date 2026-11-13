@@ -75,10 +75,10 @@ def create_app() -> FastAPI:
         jobs.start()
         log.info("ready: modules=%s data=%s", ",".join(modules.loaded), config.DATA_DIR)
         yield
+        await jobs.stop()          # first: jobs may still use what the modules' shutdown hooks close (the Woo HTTP client)
         for mod in modules.loaded.values():
             if mod.shutdown:
                 await mod.shutdown()
-        await jobs.stop()
 
     app = FastAPI(title=config.APP_NAME, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 

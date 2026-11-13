@@ -145,7 +145,9 @@ class FakeWoo:
                 return out
         if path == "orders" and method == "GET":
             wanted = params.get("status")
-            return self._page([o for o in self.orders if o["status"] == wanted or (wanted in (None, "any") and o["status"] != "trash")], params)
+            after = params.get("modified_after")
+            return self._page([o for o in self.orders if (o["status"] == wanted or (wanted in (None, "any") and o["status"] != "trash"))
+                               and (not after or not o.get("date_modified_gmt") or o["date_modified_gmt"] >= after)], params)
         if m := re.fullmatch(r"orders/(\d+)", path):
             pool = {o["id"]: o for o in self.orders}
             return self._one(pool, int(m[1]), method, body)
