@@ -826,3 +826,21 @@ def ensure_agent_account(con, user_id: int, name: str) -> int:
     cur = con.execute("INSERT INTO accounts (name, kind, user_id, note, sort) VALUES (?, 'agent', ?, ?, 50)",
                       (f"پول نزد {name}", user_id, "پول فروش‌هایی که این فرد انجام داده و هنوز تحویل نداده"))
     return cur.lastrowid
+
+
+# ---------------------------------------------------------------- staff profiles
+
+def ledger_profile(con, user_id: int, name: str, role: str, profile: dict) -> None:
+    """Create/update the ERP profile of a user. Sellers always get their own "money held by" account."""
+    row = db.one(con.execute("SELECT * FROM staff WHERE user_id = ?", (user_id,))) or {}
+    partner_id = profile.get("partner_id", row.get("partner_id"))
+    commission = float(profile.get("commission_pct", row.get("commission_pct") or 0) or 0)
+    account_id = profile.get("account_id", row.get("account_id"))
+    if role == "seller":
+        account_id = ensure_agent_account(con, user_id, name)
+        partner_id = None
+    con.execute("""INSERT INTO staff (user_id, partner_id, account_id, commission_pct) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(user_id) DO UPDATE SET partner_id = excluded.partner_id,
+                   account_id = excluded.account_id, commission_pct = excluded.commission_pct""",
+                (user_id, partner_id or None, account_id or None, commission))
+    con.execute("UPDATE accounts SET name = ? WHERE kind = 'agent' AND user_id = ?", (f"پول نزد {name}", user_id))

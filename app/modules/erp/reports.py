@@ -308,3 +308,22 @@ def dashboard(con, user: dict, days: int = 30, channel: str = "") -> dict:
         "site": {"configured": client.configured(), "errors": site[0] or 0, "nocount": site[1] or 0,
                  "whole": site[2] or 0, "unlinked": site[3] or 0},
     }
+
+
+def seller_home(con, user) -> dict:
+    """A seller's own last 30 days: recent sales, what they hold, their commission."""
+    today = db.today()
+    start = (date.fromisoformat(today) - timedelta(days=30)).isoformat()
+    sales = db.rows(con.execute(
+        """SELECT id, code, date, total, channel, customer_name, status FROM sales
+           WHERE seller_id = ? AND date >= ? ORDER BY id DESC LIMIT 30""", (user["id"], start)))
+    month = con.execute("SELECT IFNULL(SUM(total), 0) FROM sales WHERE seller_id = ? AND status = 'done' AND date >= ?",
+                        (user["id"], start)).fetchone()[0]
+    held = 0
+    if user["account_id"]:
+        held = con.execute("SELECT IFNULL(SUM(amount), 0) FROM money_flows WHERE account_id = ?",
+                           (user["account_id"],)).fetchone()[0]
+    commission = con.execute(
+        "SELECT IFNULL(SUM(commission), 0) FROM sales WHERE seller_id = ? AND status = 'done' AND date >= ?",
+        (user["id"], start)).fetchone()[0]
+    return {"seller": True, "sales": sales, "held": int(held), "month_total": month, "commission": int(commission)}
