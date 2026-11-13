@@ -4,6 +4,7 @@ from ...core.text import fa, toman
 from . import db, ledger, reports
 
 
+
 def today() -> str:
     day = db.today()
     with db.read() as con:
