@@ -1,0 +1,7 @@
+# Lint only; no repo-wide `ruff format` (see docs/audit).
+line-length = 120
+target-version = "py312"
+extend-exclude = ["data", "aiko-backup-2026-10-25"]
+
+[lint]
+select = ["E", "F", "W", "B", "SIM", "UP", "RET"]
