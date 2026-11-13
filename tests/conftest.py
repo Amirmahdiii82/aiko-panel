@@ -80,6 +80,7 @@ def fake_woo(owner, monkeypatch):
         return None
     monkeypatch.setattr(stock, "_tick", idle)
     monkeypatch.setattr(stock, "_compared", False)
+    monkeypatch.setattr(stock, "_pushed", {})
     integrations.save_woo({"url": "https://shop", "key": "ck", "secret": "cs"})
     client._save_woo({"last_order_sync": "2026-01-01T00:00:00+00:00"})
     return fake

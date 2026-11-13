@@ -107,6 +107,7 @@ module = Module(
     web_dir=Path(__file__).resolve().parent / "web",
     databases=[db.database],
     startup=startup,
+    shutdown=client.close,
     notify=notify.BOT_KINDS,
     summary=summary,
     event_filter=notify.visible_to,

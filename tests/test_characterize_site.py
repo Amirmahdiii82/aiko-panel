@@ -243,23 +243,23 @@ def test_a_full_read_is_paged_with_per_page_100_and_reads_each_color(fake_woo):
     assert all(r.params["per_page"] == "100" for r in fake_woo.calls("GET", "products"))
 
 
-def test_missing_total_pages_header_marks_the_rest_of_the_catalogue_gone(fake_woo):
+def test_missing_total_pages_header_does_not_mark_the_catalogue_gone(fake_woo):
     for i in range(1, 151):
         fake_woo.add(i, f"کالا {i}", 1)
     run(stock.refresh(full=True))
     fake_woo.omit_total_headers = True                         # a proxy strips X-WP-TotalPages
     report = run(stock.refresh(full=True))
-    assert report["gone"] == 50                                # WOO-01: pinned current (wrong) value (should be 0)
+    assert report["gone"] == 0                                 # WOO-01
     with db.read() as con:
-        assert con.execute("SELECT COUNT(*) FROM products WHERE woo_state = 'gone'").fetchone()[0] == 50   # WOO-01
+        assert con.execute("SELECT COUNT(*) FROM products WHERE woo_state = 'gone'").fetchone()[0] == 0   # WOO-01
 
 
-def test_a_429_is_not_retried_and_a_500_is_retried_three_times(fake_woo):
+def test_a_429_and_a_500_are_retried_three_times(fake_woo):
     fake_woo.add(10, "رژ لب", 5)
     fake_woo.fail("products", 429, times=5)
     with pytest.raises(client.WooError):
         run(stock.refresh(full=True))
-    assert len(fake_woo.calls("GET", "products")) == 1         # WOO-E2: pinned current behaviour (no backoff on 429)
+    assert len(fake_woo.calls("GET", "products")) == 3         # WOO-E2
     fake_woo.requests.clear()
     fake_woo._failures.clear()
     fake_woo.fail("products", 500, times=-1)

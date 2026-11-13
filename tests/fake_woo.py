@@ -41,6 +41,7 @@ class FakeWoo:
         self.requests: list[Req] = []
         self.writes: list[tuple[str, dict]] = []      # (path, body) of every */batch POST
         self.omit_total_headers = False               # a proxy/firewall that strips X-WP-Total*
+        self.sleeps: list[float] = []                 # the back-off delays the client asked for (it does not really wait)
         self._failures: list[_Failure] = []
 
     # ---------------------------------------------------------------- building the site
@@ -106,6 +107,9 @@ class FakeWoo:
 
     def _page(self, items: list, params: dict):
         per, page = int(params.get("per_page", 10)), int(params.get("page", 1))
+        if params.get("_fields"):                     # like WordPress: only the asked top-level fields are sent
+            keep = params["_fields"].split(",")
+            items = [{k: v for k, v in i.items() if k in keep} for i in items]
         headers = {} if self.omit_total_headers else {"X-WP-Total": str(len(items)),
                                                       "X-WP-TotalPages": str(max(1, -(-len(items) // per)))}
         return items[(page - 1) * per:page * per], headers
@@ -141,7 +145,7 @@ class FakeWoo:
                 return out
         if path == "orders" and method == "GET":
             wanted = params.get("status")
-            return self._page([o for o in self.orders if not wanted or wanted == "any" or o["status"] == wanted], params)
+            return self._page([o for o in self.orders if o["status"] == wanted or (wanted in (None, "any") and o["status"] != "trash")], params)
         if m := re.fullmatch(r"orders/(\d+)", path):
             pool = {o["id"]: o for o in self.orders}
             return self._one(pool, int(m[1]), method, body)
@@ -166,8 +170,8 @@ class FakeWoo:
 
 
 def install(monkeypatch, fake: FakeWoo) -> None:
-    """Point `client.Woo` at the fake: its httpx.AsyncClient gets a MockTransport; retries do not sleep."""
-    import asyncio
+    """Point `client.Woo` at the fake: its httpx.AsyncClient gets a MockTransport; retries do not sleep (the delays
+    they asked for are in `fake.sleeps`)."""
     from types import SimpleNamespace
 
     from app.modules.erp.site import client
@@ -176,9 +180,8 @@ def install(monkeypatch, fake: FakeWoo) -> None:
         return httpx.AsyncClient(transport=httpx.MockTransport(fake.handler), **kw)
     monkeypatch.setattr(client, "httpx", SimpleNamespace(AsyncClient=factory, Timeout=httpx.Timeout,
                                                          HTTPError=httpx.HTTPError))
-    real_sleep = asyncio.sleep
+    monkeypatch.setattr(client, "_http", None)         # the shared client of an earlier test belongs to another site
 
-    async def no_wait(_seconds, *a, **k):
-        await real_sleep(0)
-    monkeypatch.setattr(client, "asyncio", SimpleNamespace(sleep=no_wait, Lock=asyncio.Lock,
-                                                           AbstractEventLoop=asyncio.AbstractEventLoop))
+    async def no_wait(seconds):
+        fake.sleeps.append(seconds)
+    monkeypatch.setattr(client, "_sleep", no_wait)

@@ -65,12 +65,14 @@ async def run(user: dict | None = None, *, recent_days: int | None = None) -> di
             if full:
                 _set_state(step="orders")
             started = datetime.now(timezone.utc).replace(microsecond=0)
-            params = {"status": "any", "orderby": "date", "order": "asc"}
+            params = {"status": "any", "orderby": "date", "order": "asc", "_fields": client.ORDER_FIELDS}
             if not full:
                 params.update(modified_after=(started - timedelta(days=recent_days)).strftime("%Y-%m-%dT%H:%M:%S"),
                               dates_are_gmt="true")
             async with client.Woo() as woo:
                 site_orders = await woo.paged("orders", params, limit_pages=2000)
+                if not full:         # "any" leaves out the bin: orders trashed meanwhile are voided like cancelled ones
+                    site_orders += await woo.paged("orders", {**params, "status": "trash", "_fields": "id,number,status"})
             site_orders.sort(key=lambda o: (o.get("date_created") or "", o.get("id") or 0))
             if full:
                 _set_state(step="apply", orders=len(site_orders))

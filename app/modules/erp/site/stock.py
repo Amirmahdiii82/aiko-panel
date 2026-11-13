@@ -37,7 +37,44 @@ _wake: asyncio.Event | None = None
 _touched: set[int] = set()     # site products to read again soon (a webhook, a new link)
 
 
-_timers = {"check": 0.0, "full": 0.0, "pause": 0.0}
+def _now() -> float:
+    return time.monotonic()
+
+
+def fresh_timers() -> dict:
+    """-inf: the first full comparison (needed before anything is sent) is due as soon as the worker runs, however
+    little time has passed since the machine booted (monotonic time starts at boot)."""
+    return {"check": float("-inf"), "full": float("-inf"), "pause": 0.0}
+
+
+_timers = fresh_timers()
+
+
+PULL_MINUTES = range(1, 61)      # how often changed products are looked at, in minutes
+
+
+def pull_minutes(raw) -> int:
+    """A whole number of minutes in PULL_MINUTES, or ValueError."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)) or not str(raw).strip().isdigit():
+        raise ValueError(raw)
+    if int(raw) not in PULL_MINUTES:
+        raise ValueError(raw)
+    return int(raw)
+
+
+_pushed: dict[int, float] = {}     # site product -> when we wrote it: its product.updated webhook is our own echo
+ECHO_SECONDS = 60
+
+
+def _remember_pushed(woo_ids) -> None:
+    now = _now()
+    _pushed.update(dict.fromkeys(woo_ids, now))
+    for k in [k for k, t in _pushed.items() if now - t > ECHO_SECONDS]:
+        del _pushed[k]
+
+
+def is_own_echo(woo_id) -> bool:
+    return _now() - _pushed.get(woo_id, float("-inf")) <= ECHO_SECONDS
 
 
 _compared = False      # a full comparison (and any hand count) has run since the app started: sending is safe
@@ -55,7 +92,7 @@ def touch(woo_ids) -> None:
 
 
 def after_full_sync() -> None:
-    _timers["full"] = _timers["check"] = time.monotonic()
+    _timers["full"] = _timers["check"] = _now()
     wake()
 
 
@@ -256,7 +293,8 @@ async def refresh(*, full: bool = False, parents=None, changed_since: str | None
     report = await asyncio.to_thread(apply)
     if full:
         _compared = True
-    client._save_woo({"stock_checked_at": started_at.isoformat()})
+    if not parents:           # a read of a few products says nothing about the rest: the cursor stays where it was
+        client._save_woo({"stock_checked_at": started_at.isoformat()})
     if report["corrected"] or report["created"] or report["gone"]:
         client.wlog("stock_check", True, f"{ledger.fa(report['checked'])} محصول بررسی شد؛ {ledger.fa(len(report['corrected']))} "
                  f"عدد دستی سایت اصلاح شد، {ledger.fa(report['created'])} محصول تازه، {ledger.fa(report['gone'])} حذف‌شده در سایت")
@@ -282,36 +320,26 @@ async def push_pending() -> dict:
     if not send:
         return {"pushed": 0, "errors": 0}
     pushed = errors = 0
-    groups: dict[str, list[dict]] = {}
-    for p in send:
-        groups.setdefault(f"products/{p['woo_id']}/variations/batch" if p["woo_variation_id"] else "products/batch", []).append(p)
     async with client.Woo(s) as woo:
-        for path, items in groups.items():
-            for chunk in (items[i:i + 100] for i in range(0, len(items), 100)):
-                payload = {"update": [{"id": p["woo_variation_id"] or p["woo_id"], "manage_stock": True,
-                                       "stock_quantity": max(0, p["stock"])} for p in chunk]}
-                try:
-                    data, _ = await woo.request("POST", path, json=payload)
-                    results = {r.get("id"): r for r in (data.get("update") or [])}
-                except client.WooError as exc:
-                    results = {p["woo_variation_id"] or p["woo_id"]: {"error": {"message": str(exc)}} for p in chunk}
-                with db.tx() as con:
-                    for p in chunk:
-                        r = results.get(p["woo_variation_id"] or p["woo_id"]) or {"error": {"message": "پاسخی نیامد"}}
-                        if r.get("error"):
-                            errors += 1
-                            con.execute("UPDATE products SET woo_state = 'error', woo_error = ? WHERE id = ?",
-                                        (r["error"].get("message") or "خطا", p["id"]))
-                            notify.publish_after(con, {"type": "product", "id": p["id"], "woo_state": "error"})
-                            continue
-                        pushed += 1
-                        site = r.get("stock_quantity") if isinstance(r.get("stock_quantity"), int) else max(0, p["stock"])
-                        # sold again while sending: stays pending for the next round
-                        con.execute("""UPDATE products SET woo_stock = ?, woo_manage = 1, woo_counted = 0, woo_in_stock = ?,
-                                       woo_synced_at = ?, woo_error = NULL,
-                                       woo_state = CASE WHEN MAX(stock, 0) != ? THEN 'pending' ELSE 'ok' END WHERE id = ?""",
-                                    (site, 1 if site > 0 else 0, db.now(), site, p["id"]))
-                        notify.publish_after(con, {"type": "product", "id": p["id"], "woo_state": "ok", "woo_stock": site})
+        async for chunk, results in client.batch_update(woo, send, lambda p: {"manage_stock": True, "stock_quantity": max(0, p["stock"])}):
+            _remember_pushed(p["woo_id"] for p in chunk)
+            with db.tx() as con:
+                for p in chunk:
+                    r = results.get(p["woo_variation_id"] or p["woo_id"]) or {"error": {"message": "پاسخی نیامد"}}
+                    if r.get("error"):
+                        errors += 1
+                        con.execute("UPDATE products SET woo_state = 'error', woo_error = ? WHERE id = ?",
+                                    (r["error"].get("message") or "خطا", p["id"]))
+                        notify.publish_after(con, {"type": "product", "id": p["id"], "woo_state": "error"})
+                        continue
+                    pushed += 1
+                    site = r.get("stock_quantity") if isinstance(r.get("stock_quantity"), int) else max(0, p["stock"])
+                    # sold again while sending: stays pending for the next round
+                    con.execute("""UPDATE products SET woo_stock = ?, woo_manage = 1, woo_counted = 0, woo_in_stock = ?,
+                                   woo_synced_at = ?, woo_error = NULL,
+                                   woo_state = CASE WHEN MAX(stock, 0) != ? THEN 'pending' ELSE 'ok' END WHERE id = ?""",
+                                (site, 1 if site > 0 else 0, db.now(), site, p["id"]))
+                    notify.publish_after(con, {"type": "product", "id": p["id"], "woo_state": "ok", "woo_stock": site})
     names = "، ".join(p["name"] for p in send[:4]) + ("…" if len(send) > 4 else "")
     client.wlog("push_stock", errors == 0, f"{ledger.fa(pushed)} موفق، {ledger.fa(errors)} ناموفق: {names}")
     if errors:
@@ -324,7 +352,8 @@ async def push_pending() -> dict:
 
 async def _webhooks(url: str | None) -> None:
     """Instant orders and product edits; optional, the periodic check keeps everything in step anyway."""
-    if url and not client.settings().get("webhooks_at"):
+    s = client.settings()          # also when an update brought a topic the site's webhooks do not have yet
+    if url and (not s.get("webhooks_at") or set(s.get("webhooks_topics") or ()) != set(client.WEBHOOK_TOPICS)):
         try:
             await client.ensure_webhooks(url)
         except client.WooError as exc:
@@ -335,7 +364,7 @@ async def sync_now(webhook_url: str | None = None) -> dict:
     """Everything at once, on request: orders, every product, and what is waiting to be sent."""
     async with client.sync_lock():
         report = await refresh(full=True)
-        now = time.monotonic()
+        now = _now()
         _timers.update(check=now, full=now)
         pushed = await push_pending()
     await _webhooks(webhook_url)
@@ -361,22 +390,16 @@ async def write_codes() -> dict:
     todo = missing_codes()
     if not todo:
         return {"written": 0, "errors": []}
-    groups: dict[str, list[dict]] = {}
-    for p in todo:
-        groups.setdefault(f"products/{p['woo_id']}/variations/batch" if p["woo_variation_id"] else "products/batch", []).append(p)
     written, errors = [], []
     async with client.Woo() as site:
-        for path, items in groups.items():
-            for chunk in (items[i:i + 100] for i in range(0, len(items), 100)):
-                data, _ = await site.request("POST", path, json={"update": [
-                    {"id": p["woo_variation_id"] or p["woo_id"], "sku": p["sku"]} for p in chunk]})
-                results = {r.get("id"): r for r in (data.get("update") or [])}
-                for p in chunk:
-                    r = results.get(p["woo_variation_id"] or p["woo_id"]) or {}
-                    if r.get("error") or not r:
-                        errors.append(f"{p['name']}: {(r.get('error') or {}).get('message') or 'پاسخی نیامد'}")
-                    else:
-                        written.append(p)
+        async for chunk, results in client.batch_update(site, todo, lambda p: {"sku": p["sku"]}):
+            _remember_pushed(p["woo_id"] for p in chunk)
+            for p in chunk:
+                r = results.get(p["woo_variation_id"] or p["woo_id"]) or {}
+                if r.get("error") or not r:
+                    errors.append(f"{p['name']}: {(r.get('error') or {}).get('message') or 'پاسخی نیامد'}")
+                else:
+                    written.append(p)
     if written:          # the stored catalogue knows the new codes right away
         done = {(p["woo_id"], p["woo_variation_id"]): p["sku"] for p in written}
         with db.tx() as con:
@@ -397,8 +420,15 @@ async def start_codes() -> dict:
         return await write_codes()
 
 
+def _pull_every(s: dict) -> int:
+    try:
+        return pull_minutes(s.get("pull_minutes")) * 60
+    except ValueError:           # a bad stored value must not stop the sync: the default
+        return 3 * 60
+
+
 async def _tick(s: dict) -> None:
-    now = time.monotonic()
+    now = _now()
     if now < _timers["pause"]:
         return
     if now - _timers["full"] >= FULL_EVERY:
@@ -406,7 +436,7 @@ async def _tick(s: dict) -> None:
         await refresh(full=True)
         if s.get("write_sku"):
             await write_codes()
-    elif now - _timers["check"] >= max(1, int(s.get("pull_minutes") or 3)) * 60:
+    elif now - _timers["check"] >= _pull_every(s):
         _timers["check"] = now
         since = s.get("stock_checked_at")
         if since:
@@ -439,7 +469,7 @@ async def worker() -> None:
                 await _tick(s)
         except client.WooError as exc:
             client.wlog("worker", False, str(exc))
-            now = time.monotonic()           # the site is unreachable or refused: try again in two minutes
+            now = _now()           # the site is unreachable or refused: try again in two minutes
             _timers.update(pause=now + 120, full=min(_timers["full"], now - FULL_EVERY + 300))
         except Exception:   # never let the worker die
             log.exception("stock sync worker error")
