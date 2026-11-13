@@ -182,9 +182,9 @@ export function resultCard(g) {
       ${g.created_by_name ? html`<span>${g.created_by_name}</span>` : ""}</div>
     <div class="result-actions">
       ${dl ? html`<a class="btn sm soft" href="${dl}?download=1" download>${icon("download", "sm")} دانلود</a>` : ""}
-      ${!TERMINAL.has(g.status) && g.kind === "video" && g.job_id ? html`<button class="btn sm ghost" data-refresh="${g.id}">${icon("refresh-cw", "sm")} بررسی وضعیت</button>` : ""}
+      ${canCreate() && !TERMINAL.has(g.status) && g.kind === "video" && g.job_id ? html`<button class="btn sm ghost" data-refresh="${g.id}">${icon("refresh-cw", "sm")} بررسی وضعیت</button>` : ""}
       ${canCreate() && TERMINAL.has(g.status) ? html`<button class="btn sm ghost" data-retry="${g.id}">${icon("rotate-ccw", "sm")} دوباره با همین تنظیمات</button>` : ""}
-      <button class="btn sm ghost ${g.favorite ? "fav-on" : ""}" data-fav="${g.id}" title="علاقه‌مندی">${icon("heart", "sm")}</button>
+      ${canCreate() ? html`<button class="btn sm ghost ${g.favorite ? "fav-on" : ""}" data-fav="${g.id}" title="علاقه‌مندی">${icon("heart", "sm")}</button>` : ""}
       <button class="btn sm ghost" data-json="${g.id}" title="جزئیات فنی">${icon("code", "sm")}</button>
     </div>
     <pre class="raw-json hidden" data-json-of="${g.id}">${JSON.stringify({ request: g.request, usage: g.usage, error: g.error, job_id: g.job_id }, null, 2)}</pre>
@@ -233,7 +233,7 @@ export async function openGeneration(id, { onChanged, onClose } = {}) {
         <span>${g.created_by_name || ""}</span><span>${new Intl.DateTimeFormat("fa-IR-u-ca-persian", { dateStyle: "medium", timeStyle: "short" }).format(new Date(g.created_at))}</span></div>
     </div>`,
     foot: html`${g.status === "completed" && g.outputs?.length === 1 ? html`<a class="btn primary" href="${g.outputs[0].url}?download=1" download>${icon("download")} دانلود</a>` : ""}
-      <button class="btn ghost ${g.favorite ? "fav-on" : ""}" data-fav="${g.id}">${icon("heart", "sm")} علاقه‌مندی</button>
+      ${canCreate() ? html`<button class="btn ghost ${g.favorite ? "fav-on" : ""}" data-fav="${g.id}">${icon("heart", "sm")} علاقه‌مندی</button>` : ""}
       ${canCreate() ? html`<a class="btn ghost" href="#/media?retry=${g.id}" data-close>${icon("rotate-ccw", "sm")} دوباره بساز</a>` : ""}
       <span class="spacer"></span>${canCreate() ? html`<button class="btn danger" data-del="${g.id}">${icon("trash-2", "sm")} حذف</button>` : ""}`,
   });

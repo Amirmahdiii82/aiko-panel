@@ -4,9 +4,11 @@ import json
 import logging
 import statistics
 
+from ...core import jobs
 from . import config, db, sources
 from . import textnorm as tn
-from .crawler import _is_own_listing, cooldown_until, enabled_sites, learn_brands, main_title, search_queries
+from .crawler import (best_scored, cooldown_until, enabled_sites, enrich_top, learn_brands, main_title, own_listing_check,
+                      search_scored)
 from .insights import excluded_sites
 from .matching import Matcher, Own
 
@@ -14,7 +16,6 @@ log = logging.getLogger("research")
 
 MAX_PER_SITE = 10
 SITE_TIMEOUT = 120
-_tasks: set[asyncio.Task] = set()
 
 
 def _row(np_id: int) -> dict | None:
@@ -55,9 +56,9 @@ def summarize(row: dict) -> dict:
     """Market numbers and the three pricing strategies, from the listings that are counted."""
     excluded = excluded_sites()
     per_site: dict[str, int] = {}
-    for l in row["results"]:
-        if included(l, row["choices"], excluded):
-            per_site[l["site"]] = min(per_site.get(l["site"], l["price"]), l["price"])
+    for listing in row["results"]:
+        if included(listing, row["choices"], excluded):
+            per_site[listing["site"]] = min(per_site.get(listing["site"], listing["price"]), listing["price"])
     prices = sorted(per_site.values())
     out = {"n_sites": len(prices), "min": None, "median": None, "max": None, "strategies": [], "recommended": None,
            "floor": None, "cheapest_site": None}
@@ -92,78 +93,60 @@ def summarize(row: dict) -> dict:
 
 
 async def _search_site(site: str, product: dict, matcher: Matcher, own: Own) -> tuple[list[dict], dict]:
-    found: dict[str, dict] = {}
     async with sources.make(site) as src:
-        for query in search_queries(product)[:src.max_queries]:
-            for cand in await src.search(query):
-                if not cand.external_id or not cand.price or _is_own_listing(cand):
-                    continue
-                score, reasons = matcher.score(own, cand)
-                if score < config.MATCH_REVIEW:
-                    continue
-                if cand.external_id not in found or found[cand.external_id]["score"] < score:
-                    found[cand.external_id] = {
-                        "site": site, "external_id": cand.external_id, "title": cand.title, "url": cand.url,
-                        "price": cand.price, "regular_price": cand.regular_price, "in_stock": cand.in_stock,
-                        "seller": cand.seller, "image": cand.image, "score": score, "reasons": reasons,
-                        "extra": cand.extra, "_cand": cand,
-                    }
-            if any(f["score"] >= config.MATCH_AUTO for f in found.values()):
-                break
-        best = sorted(found.values(), key=lambda f: -f["score"])[:MAX_PER_SITE]
+        scored = await search_scored(src, product, own, matcher, src.search, own_listing_check(),
+                                     skip=lambda cand: not cand.price)
+        best = best_scored(scored, MAX_PER_SITE)
+        listed = [c for _, _, c in best]                 # what the search saw, before the detail pages refine the price
         if src.marketplace:
-            for f in best[:2]:
-                if f["score"] >= config.MATCH_AUTO:
-                    try:
-                        c = await src.enrich(f["_cand"])
-                        f.update(price=c.price, regular_price=c.regular_price, in_stock=c.in_stock,
-                                 seller=c.seller, extra=c.extra)
-                    except sources.SiteBlocked:
-                        raise
-                    except Exception:
-                        pass
-    for f in best:
-        f.pop("_cand", None)
-    return best, {"status": "ok", "found": len(best)}
+            await enrich_top(src, best, 2, lambda score, cand: score >= config.MATCH_AUTO)
+    found = [{"site": site, "external_id": cand.external_id, "title": seen.title, "url": seen.url, "price": cand.price,
+              "regular_price": cand.regular_price, "in_stock": cand.in_stock, "seller": cand.seller, "image": seen.image,
+              "score": score, "reasons": reasons, "extra": cand.extra}
+             for (score, reasons, cand), seen in zip(best, listed, strict=True)]
+    return found, {"status": "ok", "found": len(found)}
 
 
 async def run(np_id: int) -> None:
     row = _row(np_id)
     if not row:
         return
-    catalog = db.q("SELECT name, brand FROM products WHERE active=1")
-    learn_brands(catalog + [{"name": row["name"], "brand": row["brand"]}])
-    brand = row["brand"] or tn.detect_brand(row["name"])
-    product = {"id": -np_id, "name": row["name"], "brand": brand, "search_query": row["search_query"]}
-    matcher = Matcher([main_title(p["name"], p["brand"]) for p in catalog] + [row["name"]])
-    own = Own(-np_id, main_title(row["name"], brand), brand)
+    try:
+        catalog = db.q("SELECT name, brand FROM products WHERE active=1")
+        learn_brands(catalog + [{"name": row["name"], "brand": row["brand"]}])
+        brand = row["brand"] or tn.detect_brand(row["name"])
+        product = {"id": -np_id, "name": row["name"], "brand": brand, "search_query": row["search_query"]}
+        matcher = Matcher([main_title(p["name"], p["brand"]) for p in catalog] + [row["name"]])
+        own = Own(-np_id, main_title(row["name"], brand), brand)
 
-    sites = [s for s in enabled_sites() if not cooldown_until(s)]
-    status = {s: {"status": "running", "found": 0} for s in sites}
-    results: list[dict] = []
-    _save(np_id, status="running", site_status=status)
+        sites = [s for s in enabled_sites() if not cooldown_until(s)]
+        status = {s: {"status": "running", "found": 0} for s in sites}
+        results: list[dict] = []
+        _save(np_id, status="running", site_status=status)
 
-    async def one(site):
-        try:
-            found, st = await asyncio.wait_for(_search_site(site, product, matcher, own), SITE_TIMEOUT)
-        except sources.SiteBlocked as e:
-            found, st = [], {"status": "blocked", "found": 0, "error": str(e)}
-        except asyncio.TimeoutError:
-            found, st = [], {"status": "failed", "found": 0, "error": "زمان جستجو تمام شد"}
-        except Exception as e:
-            found, st = [], {"status": "failed", "found": 0, "error": f"{type(e).__name__}: {e}"[:200]}
-        results.extend(found)
-        status[site] = st
-        _save(np_id, results=sorted(results, key=lambda r: (r["price"] or 0)), site_status=status)
+        async def one(site):
+            try:
+                found, st = await asyncio.wait_for(_search_site(site, product, matcher, own), SITE_TIMEOUT)
+            except sources.SiteBlocked as e:
+                found, st = [], {"status": "blocked", "found": 0, "error": str(e)}
+            except TimeoutError:
+                found, st = [], {"status": "failed", "found": 0, "error": "زمان جستجو تمام شد"}
+            except Exception as e:
+                found, st = [], {"status": "failed", "found": 0, "error": f"{type(e).__name__}: {e}"[:200]}
+            results.extend(found)
+            status[site] = st
+            _save(np_id, results=sorted(results, key=lambda r: (r["price"] or 0)), site_status=status)
 
-    await asyncio.gather(*(one(s) for s in sites))
-    _save(np_id, status="done", results=sorted(results, key=lambda r: (r["price"] or 0)), site_status=status)
+        await asyncio.gather(*(one(s) for s in sites))
+        _save(np_id, status="done", results=sorted(results, key=lambda r: (r["price"] or 0)), site_status=status)
+    except Exception as e:      # never leave the row "running": the UI would poll it forever
+        log.exception("research for new product %s failed", np_id)
+        _save(np_id, status="failed", site_status={"all": {"status": "failed", "found": 0, "error": f"{type(e).__name__}: {e}"[:200]}})
 
 
 def start(np_id: int) -> None:
-    task = asyncio.create_task(run(np_id))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    """Run the research in the background; safe from a threadpool handler too (jobs.spawn also logs failures)."""
+    jobs.spawn(run(np_id), name=f"pricing.research.{np_id}")
 
 
 async def refresh_all() -> None:

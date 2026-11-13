@@ -1,12 +1,15 @@
 """Torob (price aggregator). Search API gives the lowest price and how many shops sell it.
 Torob is strict about bots, so requests are kept low and the adapter backs off on captcha."""
 import json
+import logging
 import re
 
 from .. import config
 from .. import textnorm as tn
 from ..matching import Candidate
-from .base import Source
+from .base import SiteBlocked, Source
+
+log = logging.getLogger("aiko.pricing.torob")
 
 API = "https://api.torob.com/v4/base-product"
 
@@ -51,7 +54,10 @@ class TorobSource(Source):
             return cand
         try:
             page = await self.get(cand.url, retries=1)
-        except Exception:
+        except SiteBlocked:
+            raise
+        except Exception as e:      # best effort: the search result alone is still a usable price
+            log.info("torob detail page skipped: %s", e)
             return cand
         if not page:
             return cand

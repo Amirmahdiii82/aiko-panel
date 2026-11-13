@@ -1,14 +1,17 @@
 """One crawl = sync our own catalog, then search every competitor for every product."""
 import asyncio
 import json
-import re
 import logging
+import re
 import traceback
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta, UTC
+from zoneinfo import ZoneInfo
+
+from rapidfuzz import fuzz
 
 from . import config, db, sources
 from . import textnorm as tn
-from rapidfuzz import fuzz
-
 from .matching import GENERIC, Candidate, Matcher, Own, skeleton, type_phrase
 from .sources.woocommerce import WooCommerceSource, own_product_row
 
@@ -154,11 +157,15 @@ def learn_brands(products: list[dict]) -> None:
             tn.learn_brand(brand, alias)
 
 
-def _is_own_listing(c: Candidate) -> bool:
+def own_listing_check() -> Callable[[Candidate], bool]:
+    """A test for "this competitor listing is really our own shop", with our name and host worked out once."""
     own_name = tn.normalize(config.OWN_SITE_NAME)
     own_host = config.own_site_url().split("//")[-1].split("/")[0].replace("www.", "")
-    seller = tn.normalize(c.seller or "")
-    return bool((own_name and own_name in seller) or (own_host and own_host in (c.url or "")))
+
+    def is_own(c: Candidate) -> bool:
+        seller = tn.normalize(c.seller or "")
+        return bool((own_name and own_name in seller) or (own_host and own_host in (c.url or "")))
+    return is_own
 
 
 def _save_offer(c, product_id: int, cand: Candidate, score: float, reasons: list[str],
@@ -193,8 +200,6 @@ def _save_offer(c, product_id: int, cand: Candidate, score: float, reasons: list
 
 
 def _tehran_time(iso: str) -> str:
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
     return datetime.fromisoformat(iso).astimezone(ZoneInfo(config.TIMEZONE)).strftime("%H:%M")
 
 
@@ -208,26 +213,145 @@ def src_cls_cooldown(site_key: str) -> float:
 
 
 def _set_cooldown(site_key: str, hours: float) -> None:
-    from datetime import datetime, timedelta, timezone
     cd = db.get_setting("site_cooldown", {}) or {}
     if hours:
-        cd[site_key] = (datetime.now(timezone.utc) + timedelta(hours=hours)).replace(microsecond=0).isoformat()
+        cd[site_key] = (datetime.now(UTC) + timedelta(hours=hours)).replace(microsecond=0).isoformat()
     else:
         cd.pop(site_key, None)
     db.set_setting("site_cooldown", cd)
+
+
+Scored = tuple[float, list[str], Candidate]       # (score, reasons, listing)
+
+
+async def search_scored(src, product: dict, own: Own, matcher: Matcher, search: Callable[[str], Awaitable[list[Candidate]]],
+                        is_own: Callable[[Candidate], bool], *, skip: Callable[[Candidate], bool] | None = None,
+                        judge: Callable[[Candidate, float], float | None] | None = None) -> dict[str, Scored]:
+    """Search → score: run the product's queries (most specific first), keep the best score per listing and stop as
+    soon as one is confident. `skip` drops a listing before scoring; `judge` may change the score or return None to drop it
+    (default: keep what reaches the review threshold). Shared by the crawl and the new-product research."""
+    scored: dict[str, Scored] = {}
+    for query in search_queries(product)[:src.max_queries]:
+        for cand in await search(query):
+            if not cand.external_id or is_own(cand) or (skip and skip(cand)):
+                continue
+            score, reasons = matcher.score(own, cand)
+            score = judge(cand, score) if judge else (score if score >= config.MATCH_REVIEW else None)
+            if score is None:
+                continue
+            if cand.external_id not in scored or scored[cand.external_id][0] < score:
+                scored[cand.external_id] = (score, reasons, cand)
+        if any(s >= config.MATCH_AUTO for s, _, _ in scored.values()):
+            break
+    return scored
+
+
+def best_scored(scored: dict[str, Scored], limit: int) -> list[Scored]:
+    return sorted(scored.values(), key=lambda x: -x[0])[:limit]
+
+
+async def enrich_top(src, best: list[Scored], limit: int, wanted: Callable[[float, Candidate], bool]) -> None:
+    """Marketplaces: read the detail page (every seller) of the strongest matches, in place. A failing page is not fatal."""
+    for i, (score, reasons, cand) in enumerate(best[:limit]):
+        if wanted(score, cand):
+            try:
+                best[i] = (score, reasons, await src.enrich(cand))
+            except sources.SiteBlocked:
+                raise
+            except Exception as e:  # detail page failing is not fatal
+                log.info("enrich failed %s %s: %s", cand.site, cand.external_id, e)
+
+
+async def _refresh_known(src, own: Own, matcher: Matcher, known: dict[str, dict], seen_ids: set[str]) -> list[Scored]:
+    """Confirmed / auto matches that did not show up in search: read them directly."""
+    refreshed: list[Scored] = []
+    for ext_id, o in known.items():
+        if o["status"] not in ("confirmed", "auto") or ext_id in seen_ids:
+            continue
+        try:
+            cand = await src.refresh(ext_id, o["url"])
+        except sources.SiteBlocked:
+            raise
+        except Exception as e:      # the stored price stays; a parser bug must at least reach the log
+            log.warning("refresh failed %s %s: %s", o["site"], ext_id, e)
+            cand = None
+        if not cand:
+            continue
+        if o["status"] == "confirmed":
+            refreshed.append((o["score"] or 0, json.loads(o["reasons"] or "[]"), cand))
+        else:  # re-judge automatic matches, so a matcher fix also clears old false positives
+            score, reasons = matcher.score(own, cand)
+            if score >= config.MATCH_REVIEW:
+                refreshed.append((score, reasons, cand))
+    return refreshed
+
+
+async def _crawl_product(src, product: dict, *, site_key: str, matcher: Matcher, search, is_own, crawl_id: int,
+                         stats: dict) -> None:
+    own = Own(product["id"], match_name(product), product.get("brand"), product.get("sku"))
+    known = {o["external_id"]: o for o in db.q("SELECT * FROM offers WHERE product_id=? AND site=?", (product["id"], site_key))}
+
+    def rejected(cand: Candidate) -> bool:
+        prev = known.get(cand.external_id)
+        return bool(prev and prev["status"] == "rejected")
+
+    def judge(cand: Candidate, score: float) -> float | None:
+        prev = known.get(cand.external_id)
+        if prev and prev["status"] == "confirmed":      # a person confirmed it: never drop it, never lower its score
+            return max(score, prev["score"] or 0)
+        return score if score >= config.MATCH_REVIEW else None
+
+    scored = await search_scored(src, product, own, matcher, search, is_own, skip=rejected, judge=judge)
+    best = best_scored(scored, MAX_OFFERS_PER_SITE)
+    if src.marketplace:
+        await enrich_top(src, best, MAX_ENRICH_PER_SITE,
+                         lambda score, cand: score >= config.MATCH_AUTO or known.get(cand.external_id, {}).get("status") == "confirmed")
+    refreshed = []
+    if src.supports_refresh:
+        refreshed = await _refresh_known(src, own, matcher, known, {c.external_id for _, _, c in best})
+    ts = db.now_iso()
+    with db.tx() as c:
+        for score, reasons, cand in best + refreshed:
+            _save_offer(c, product["id"], cand, score, reasons, crawl_id, ts, known.get(cand.external_id))
+    stats["found"] += len(best)
+
+
+def _write_site_run(site_key: str, crawl_id: int, status: str, stats: dict) -> None:
+    with db.tx() as c:
+        c.execute(
+            """UPDATE site_runs SET finished_at=?, status=?, searched=?, found=?, errors=?, last_error=?
+               WHERE crawl_id=? AND site=?""",
+            (db.now_iso(), status, stats["searched"], stats["found"], stats["errors"], stats["last_error"],
+             crawl_id, site_key),
+        )
+
+
+def _skip_site_run(site_key: str, crawl_id: int, started: str, until: str) -> None:
+    with db.tx() as c:
+        c.execute(
+            """INSERT OR REPLACE INTO site_runs(crawl_id, site, started_at, finished_at, status, last_error)
+               VALUES(?,?,?,?,'skipped',?)""",
+            (crawl_id, site_key, started, started,
+             f"بعد از مسدود شدن، تا ساعت {_tehran_time(until)} استراحت می‌کند؛ قیمت‌های قبلی معتبر می‌مانند"),
+        )
+
+
+def _count_chunk_errors(results: list, stats: dict, site_key: str) -> None:
+    """Tally the failures of one gathered chunk; a block ends the whole site run."""
+    for r in results:
+        if isinstance(r, sources.SiteBlocked):
+            raise r
+        if isinstance(r, Exception):
+            stats["errors"] += 1
+            stats["last_error"] = f"{type(r).__name__}: {r}"[:300]
+            log.warning("%s: %s", site_key, stats["last_error"])
 
 
 async def crawl_site(site_key: str, products: list[dict], matcher: Matcher, crawl_id: int) -> None:
     started = db.now_iso()
     until = cooldown_until(site_key)
     if until:
-        with db.tx() as c:
-            c.execute(
-                """INSERT OR REPLACE INTO site_runs(crawl_id, site, started_at, finished_at, status, last_error)
-                   VALUES(?,?,?,?,'skipped',?)""",
-                (crawl_id, site_key, started, started,
-                 f"بعد از مسدود شدن، تا ساعت {_tehran_time(until)} استراحت می‌کند؛ قیمت‌های قبلی معتبر می‌مانند"),
-            )
+        _skip_site_run(site_key, crawl_id, started, until)
         return
     with db.tx() as c:
         c.execute("INSERT OR REPLACE INTO site_runs(crawl_id, site, started_at, status) VALUES(?,?,?,'running')",
@@ -236,87 +360,26 @@ async def crawl_site(site_key: str, products: list[dict], matcher: Matcher, craw
     cache: dict[str, asyncio.Task] = {}   # shared per run, so "ریمل میبلین" is searched once for all products
     status = "ok"
     progress.setdefault("sites", {})[site_key] = {"done": 0, "total": len(products), "status": "running"}
+    is_own = own_listing_check()
 
-    async def cached_search(src, query):
+    async def search(src, query):
         if query not in cache:
             cache[query] = asyncio.ensure_future(src.search(query))
-        return await cache[query]
-
-    async def handle(src, product):
-        own = Own(product["id"], match_name(product), product.get("brand"), product.get("sku"))
-        known = {o["external_id"]: o for o in db.q(
-            "SELECT * FROM offers WHERE product_id=? AND site=?", (product["id"], site_key))}
-        scored: dict[str, tuple[float, list[str], Candidate]] = {}
-        for query in search_queries(product)[:src.max_queries]:
-            results = await cached_search(src, query)
-            stats["searched"] += 1
-            for cand in results:
-                if not cand.external_id or _is_own_listing(cand):
-                    continue
-                prev = known.get(cand.external_id)
-                if prev and prev["status"] == "rejected":
-                    continue
-                score, reasons = matcher.score(own, cand)
-                if prev and prev["status"] == "confirmed":
-                    score = max(score, prev["score"] or 0)
-                if score >= config.MATCH_REVIEW or (prev and prev["status"] == "confirmed"):
-                    if cand.external_id not in scored or scored[cand.external_id][0] < score:
-                        scored[cand.external_id] = (score, reasons, cand)
-            if any(s >= config.MATCH_AUTO for s, _, _ in scored.values()):
-                break
-        best = sorted(scored.values(), key=lambda x: -x[0])[:MAX_OFFERS_PER_SITE]
-
-        # marketplaces: read every seller for the strongest matches
-        if src.marketplace:
-            for i, (score, reasons, cand) in enumerate(best[:MAX_ENRICH_PER_SITE]):
-                if score >= config.MATCH_AUTO or known.get(cand.external_id, {}).get("status") == "confirmed":
-                    try:
-                        best[i] = (score, reasons, await src.enrich(cand))
-                    except sources.SiteBlocked:
-                        raise
-                    except Exception as e:  # detail page failing is not fatal
-                        log.debug("enrich failed %s %s", site_key, e)
-
-        # confirmed / auto matches that did not show up in search: read them directly
-        seen_ids = {c.external_id for _, _, c in best}
-        refreshed = []
-        if src.supports_refresh:
-            for ext_id, o in known.items():
-                if o["status"] in ("confirmed", "auto") and ext_id not in seen_ids:
-                    try:
-                        cand = await src.refresh(ext_id, o["url"])
-                    except sources.SiteBlocked:
-                        raise
-                    except Exception:
-                        cand = None
-                    if not cand:
-                        continue
-                    if o["status"] == "confirmed":
-                        refreshed.append((o["score"] or 0, json.loads(o["reasons"] or "[]"), cand))
-                    else:  # re-judge automatic matches, so a matcher fix also clears old false positives
-                        score, reasons = matcher.score(own, cand)
-                        if score >= config.MATCH_REVIEW:
-                            refreshed.append((score, reasons, cand))
-
-        ts = db.now_iso()
-        with db.tx() as c:
-            for score, reasons, cand in best + refreshed:
-                _save_offer(c, product["id"], cand, score, reasons, crawl_id, ts, known.get(cand.external_id))
-        stats["found"] += len(best)
+        results = await cache[query]
+        stats["searched"] += 1
+        return results
 
     try:
         async with sources.make(site_key) as src:
+            async def cached(query):
+                return await search(src, query)
             batch = max(config.SITE_CONCURRENCY * 2, 2)
             for i in range(0, len(products), batch):
                 chunk = products[i:i + batch]
-                results = await asyncio.gather(*(handle(src, p) for p in chunk), return_exceptions=True)
-                for r in results:
-                    if isinstance(r, sources.SiteBlocked):
-                        raise r
-                    if isinstance(r, Exception):
-                        stats["errors"] += 1
-                        stats["last_error"] = f"{type(r).__name__}: {r}"[:300]
-                        log.warning("%s: %s", site_key, stats["last_error"])
+                results = await asyncio.gather(
+                    *(_crawl_product(src, p, site_key=site_key, matcher=matcher, search=cached, is_own=is_own,
+                                     crawl_id=crawl_id, stats=stats) for p in chunk), return_exceptions=True)
+                _count_chunk_errors(results, stats, site_key)
                 progress["sites"][site_key]["done"] = min(i + batch, len(products))
                 if stats["errors"] > 25 and stats["errors"] > (i + batch) * 0.6:
                     raise RuntimeError(f"too many errors: {stats['last_error']}")
@@ -331,13 +394,7 @@ async def crawl_site(site_key: str, products: list[dict], matcher: Matcher, craw
         status, stats["last_error"] = "failed", f"{type(e).__name__}: {e}"[:300]
         log.error("site %s failed: %s", site_key, traceback.format_exc())
     progress["sites"][site_key]["status"] = status
-    with db.tx() as c:
-        c.execute(
-            """UPDATE site_runs SET finished_at=?, status=?, searched=?, found=?, errors=?, last_error=?
-               WHERE crawl_id=? AND site=?""",
-            (db.now_iso(), status, stats["searched"], stats["found"], stats["errors"], stats["last_error"],
-             crawl_id, site_key),
-        )
+    _write_site_run(site_key, crawl_id, status, stats)
 
 
 async def run_crawl(trigger: str = "schedule", only_sites: list[str] | None = None,

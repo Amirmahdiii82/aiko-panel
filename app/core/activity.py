@@ -15,6 +15,7 @@ from .modules import loaded as modules
 log = logging.getLogger("aiko.activity")
 
 BOT_BASE = {"bale": "https://tapi.bale.ai/bot{token}/", "telegram": "https://api.telegram.org/bot{token}/"}
+CORE_NOTIFY = {"backup"}        # core has no Module object: kinds that go to the bot unless the owner switched them off
 DEFAULT_NOTIFY = {"bot": "bale", "token": "", "chat_ids": "", "kinds": {}}
 
 
@@ -63,6 +64,8 @@ def _bot_wants(settings: dict, module: str, kind: str) -> bool:
     key = f"{module}.{kind}"
     if key in kinds:
         return bool(kinds[key])
+    if module == "core":
+        return kind in CORE_NOTIFY
     mod = modules.get(module)
     return bool(mod and kind in mod.notify)          # kinds a module declares are on until switched off
 

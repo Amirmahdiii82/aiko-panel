@@ -5,6 +5,7 @@ value lists (the UI only offers values the live capability endpoints advertise),
 """
 import math
 import re
+from typing import NoReturn
 from urllib.parse import urlparse
 
 
@@ -30,7 +31,7 @@ MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$")
 FORBIDDEN_KEYS = {"__proto__", "prototype", "constructor"}
 
 
-def _fail(message: str):
+def _fail(message: str) -> NoReturn:
     raise ValidationError(message)
 
 

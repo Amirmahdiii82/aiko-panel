@@ -23,6 +23,9 @@ MODULE = "media"
 TERMINAL = {"completed", "failed", "cancelled", "expired"}
 ACTIVE_VIDEO = {"submitting", "pending", "in_progress"}
 POLL_SECONDS = 20
+# shortcut: a flat guess for a job whose real cost is not reported yet; refine per model when the cap needs to be tighter
+PENDING_COST_USD = 0.5
+_downloading: set[int] = set()       # video ids being downloaded right now (one process, one event loop)
 EXT = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/svg+xml": "svg",
        "image/avif": "avif", "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov"}
 MEDIA_TYPE = re.compile(r"^image/[a-z0-9][a-z0-9.+-]{0,40}$")
@@ -90,10 +93,23 @@ def _update(gen_id: int, **fields) -> dict:
     return item
 
 
+def _month_start() -> str:
+    return datetime.now(core_db.TZ).replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+
+
 def month_spend() -> float:
-    start = datetime.now(core_db.TZ).replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
     with db.database.read() as con:
-        return float(con.execute("SELECT IFNULL(SUM(cost), 0) FROM generations WHERE created_at >= ?", (start,)).fetchone()[0])
+        return float(con.execute("SELECT IFNULL(SUM(cost), 0) FROM generations WHERE created_at >= ?",
+                                 (_month_start(),)).fetchone()[0])
+
+
+def month_committed() -> float:
+    """Spend plus a flat estimate for every job still running (its cost is only known when it finishes)."""
+    with db.database.read() as con:
+        running = con.execute(
+            "SELECT COUNT(*) FROM generations WHERE created_at >= ? AND cost IS NULL "
+            "AND status NOT IN ('completed', 'failed', 'cancelled', 'expired')", (_month_start(),)).fetchone()[0]
+    return month_spend() + running * PENDING_COST_USD
 
 
 # ---------------------------------------------------------------- submit
@@ -104,7 +120,7 @@ def create_batch(kind: str, models: list[dict], fields: dict, user: dict) -> lis
     if not models or len(models) > 3:
         raise validation.ValidationError("یک تا سه مدل انتخاب کنید.")
     limit = openrouter.settings()["monthly_limit_usd"]
-    if limit and month_spend() >= limit:
+    if limit and month_committed() >= limit:
         raise validation.ValidationError(f"سقف هزینه ماهانه استودیو (${limit:g}) پر شده است. در تنظیمات استودیو قابل تغییر است.")
     payloads = []
     for m in models:
@@ -216,8 +232,15 @@ async def poll(gen_id: int) -> dict:
     status = data.get("status") or g["status"]
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else g["usage"]
     if status == "completed":
-        _update(gen_id, status="in_progress", usage=usage, cost=_cost(usage), next_poll_at=_after(3600))
-        return await _save_video(gen_id)
+        current = get(gen_id)                # the scheduler and a manual refresh may meet: one download only
+        if gen_id in _downloading or current["status"] in TERMINAL:
+            return current
+        _downloading.add(gen_id)
+        try:
+            _update(gen_id, status="in_progress", usage=usage, cost=_cost(usage), next_poll_at=_after(3600))
+            return await _save_video(gen_id)
+        finally:
+            _downloading.discard(gen_id)
     if status in TERMINAL:
         err = data.get("error")
         message = err if isinstance(err, str) else (err or {}).get("message") if isinstance(err, dict) else None

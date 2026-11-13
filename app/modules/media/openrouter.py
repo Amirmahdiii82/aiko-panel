@@ -42,9 +42,9 @@ def _client(timeout: float) -> httpx.AsyncClient:
     s = settings()
     if not s["api_key"]:
         raise UpstreamError(503, "کلید OpenRouter تنظیم نشده است (تنظیمات ← اتصال‌ها).", "missing_api_key")
-    return httpx.AsyncClient(base_url=ORIGIN, timeout=httpx.Timeout(timeout, connect=20), proxy=s["proxy_url"] or None,
-                             headers={"Authorization": f"Bearer {s['api_key']}", "X-Title": "Aiko Panel"},  # header values must be ASCII
-                             follow_redirects=True)
+    return integrations.abroad_client(
+        base_url=ORIGIN, timeout=httpx.Timeout(timeout, connect=20), follow_redirects=True,
+        headers={"Authorization": f"Bearer {s['api_key']}", "X-Title": "Aiko Panel"})  # header values must be ASCII
 
 
 def _error_message(resp: httpx.Response) -> str:
@@ -66,10 +66,10 @@ async def request_json(method: str, path: str, *, body: dict | None = None, time
         async with _client(timeout) as client:
             resp = await client.request(method, path, json=body, headers={"Accept": "application/json"})
     except httpx.TimeoutException:
-        raise UpstreamError(504, "OpenRouter به‌موقع جواب نداد.", "openrouter_timeout")
+        raise UpstreamError(504, "OpenRouter به‌موقع جواب نداد.", "openrouter_timeout") from None
     except httpx.HTTPError as exc:
         log.warning("OpenRouter unreachable: %s", exc.__class__.__name__)   # never log the proxy URL or key
-        raise UpstreamError(502, "سرور به OpenRouter وصل نشد (پروکسی/اینترنت را بررسی کنید).", "openrouter_unavailable")
+        raise UpstreamError(502, "سرور به OpenRouter وصل نشد (پروکسی/اینترنت را بررسی کنید).", "openrouter_unavailable") from exc
     if len(resp.content) > limit:
         raise UpstreamError(502, "پاسخ OpenRouter بیش از حد بزرگ بود.", "invalid_upstream_response")
     if resp.status_code >= 400:
@@ -77,7 +77,7 @@ async def request_json(method: str, path: str, *, body: dict | None = None, time
     try:
         return resp.json()
     except ValueError:
-        raise UpstreamError(502, "پاسخ OpenRouter قابل خواندن نبود.", "invalid_upstream_response")
+        raise UpstreamError(502, "پاسخ OpenRouter قابل خواندن نبود.", "invalid_upstream_response") from None
 
 
 async def cached(path: str, ttl: int = 600) -> dict:
@@ -98,22 +98,22 @@ async def download(path: str, dest, *, timeout: float = 600) -> tuple[str, int]:
     tmp = dest.with_suffix(dest.suffix + ".part")
     size = 0
     try:
-        async with _client(timeout) as client:
-            async with client.stream("GET", path, headers={"Accept": "video/*, application/octet-stream;q=0.9"}) as resp:
-                if resp.status_code >= 400:
-                    await resp.aread()
-                    raise UpstreamError(resp.status_code, _error_message(resp))
-                ctype = resp.headers.get("content-type", "application/octet-stream").split(";")[0]
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                with tmp.open("wb") as f:
-                    async for chunk in resp.aiter_bytes(1024 * 256):
-                        size += len(chunk)
-                        f.write(chunk)
+        async with (_client(timeout) as client,
+                    client.stream("GET", path, headers={"Accept": "video/*, application/octet-stream;q=0.9"}) as resp):
+            if resp.status_code >= 400:
+                await resp.aread()
+                raise UpstreamError(resp.status_code, _error_message(resp))
+            ctype = resp.headers.get("content-type", "application/octet-stream").split(";")[0]
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with tmp.open("wb") as f:
+                async for chunk in resp.aiter_bytes(1024 * 256):
+                    size += len(chunk)
+                    f.write(chunk)
         tmp.replace(dest)
         return ctype, size
     except httpx.HTTPError as exc:
         tmp.unlink(missing_ok=True)
-        raise UpstreamError(502, f"دانلود از OpenRouter ناموفق بود ({exc.__class__.__name__})", "download_failed")
+        raise UpstreamError(502, f"دانلود از OpenRouter ناموفق بود ({exc.__class__.__name__})", "download_failed") from exc
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

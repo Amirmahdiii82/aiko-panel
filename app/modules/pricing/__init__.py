@@ -1,5 +1,6 @@
 """Pricing module: your products vs. competitors (Digikala, Torob, Basalam, ...), matching review, new-product pricing."""
 import asyncio
+import statistics
 import sys
 from pathlib import Path
 
@@ -38,7 +39,6 @@ def summary(user: dict) -> dict:
     dist = {}
     for r in rows:
         dist[r["position"]] = dist.get(r["position"], 0) + 1
-    import statistics
     idx = round(statistics.median(
         [r["my_price"] / statistics.median([x["price"] for x in r["sites"]]) * 100 for r in compared]), 1) if compared else None
     last = db.q1("SELECT id, status, started_at, finished_at FROM crawls WHERE status IN ('done','failed') ORDER BY id DESC LIMIT 1")

@@ -8,6 +8,7 @@
 * Off the server, every hour by default: a zip of every database is sent to a Telegram channel
   (Settings → Backups). Telegram is filtered in Iran, so this goes through the outbound proxy.
 """
+import asyncio
 import logging
 import shutil
 import tarfile
@@ -15,6 +16,8 @@ import tempfile
 import zipfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+import httpx
 
 from . import activity, config, db, integrations, jalali
 
@@ -65,8 +68,10 @@ def daily_job() -> None:
     try:
         snapshot()
         prune()
-    except Exception:
+    except Exception as exc:
         log.exception("daily backup failed")
+        activity.record(None, "core", "backup", "⚠️ پشتیبان‌گیری روزانه ناموفق بود", f"{exc.__class__.__name__}: {exc}"[:300],
+                        level="danger", link="#/settings/backup", notify=True, bot=True)
 
 
 def databases_zip(name: str | None = None) -> Path:
@@ -150,12 +155,8 @@ def _parts(path: Path, size: int) -> list[Path]:
 async def send_to_channel(*, manual: bool = False) -> dict:
     """Zip every database and post it to the configured Telegram or Bale channel. Never raises: the outcome is saved
     and returned so the settings page can show it."""
-    import asyncio
-
-    import httpx
-
     s = channel_settings()
-    via, name = s["via"], MESSENGERS[s["via"]]
+    via, name, was_ok = s["via"], MESSENGERS[s["via"]], s.get("last_ok")
     token, chat_id = channel_token(s), str(s.get("chat_id") or "").strip()
     if not token or not chat_id:
         return {"ok": False, "error": f"توکن ربات {name} یا شناسه کانال تنظیم نشده"}
@@ -192,8 +193,14 @@ async def send_to_channel(*, manual: bool = False) -> dict:
     _save_channel({"last_at": db.now(), "last_ok": ok, "last_error": error, "last_size": size})
     if ok:
         log.info("backup sent to %s (%s bytes)", via, size)
+        if was_ok is False:
+            activity.record(None, "core", "backup", f"✅ پشتیبان کانال {name} دوباره ارسال شد", "", level="success",
+                            link="#/settings/backup", notify=True, bot=True)
     else:
         log.warning("%s backup failed: %s", via, error)
+        if was_ok is not False and not manual:       # one alert per outage, not one per retry
+            activity.record(None, "core", "backup", f"⚠️ ارسال پشتیبان به کانال {name} ناموفق بود", error[:300],
+                            level="danger", link="#/settings/backup", notify=True, bot=True)
     return {"ok": ok, "error": error, "size": size}
 
 

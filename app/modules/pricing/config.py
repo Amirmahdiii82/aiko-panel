@@ -1,16 +1,16 @@
 """Price checker settings from the environment (same variable names as the standalone app, so its .env carries over)."""
 from ...core import config as core
+from ...core import integrations
 
 env, env_int = core.env, core.env_int
 
-# Your own WooCommerce store (read through the public Store API — no key needed). The address is the shared
-# WooCommerce connection (Settings → Connections), so ERP and pricing always talk to the same site.
-OWN_SITE_URL = env("OWN_SITE_URL", "https://aikocosmetics.ir").rstrip("/")
-
 
 def own_site_url() -> str:
-    from ...core import integrations
-    return integrations.woo()["url"] or OWN_SITE_URL
+    """Your own WooCommerce store (read through the public Store API — no key needed). The address is the shared
+    WooCommerce connection (Settings → Connections), so ERP and pricing always talk to the same site."""
+    return integrations.woo()["url"]
+
+
 OWN_SITE_NAME = env("OWN_SITE_NAME", "آیکو کازمتیکس")
 # Limit how many own products are processed (0 = all). Handy for a first test run.
 PRODUCT_LIMIT = env_int("PRODUCT_LIMIT", 0)
@@ -32,8 +32,4 @@ HTTP_PROXY = env("HTTP_PROXY_URL", "") or None
 # Read every shop's price on Torob product pages (more requests -> more captchas)
 TOROB_SELLERS = core.env_bool("TOROB_SELLERS", False)
 
-USER_AGENT = env(
-    "USER_AGENT",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/128.0 Safari/537.36",
-)
+USER_AGENT = env("USER_AGENT", core.BROWSER_UA)

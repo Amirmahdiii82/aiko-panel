@@ -19,6 +19,7 @@
   are told once, instead of filling the Drive.
 """
 import asyncio
+import contextlib
 import json
 import logging
 import secrets
@@ -119,7 +120,7 @@ async def finish_connect(code: str, state: str, redirect_uri: str) -> dict:
             r = await http.post(TOKEN_URL, data={"code": code, "client_id": s["client_id"], "client_secret": s["client_secret"],
                                                  "redirect_uri": redirect_uri, "grant_type": "authorization_code"})
         except Exception as exc:
-            raise DriveError(f"گوگل در دسترس نبود ({exc.__class__.__name__}). پروکسی خروجی را بررسی کنید.")
+            raise DriveError(f"گوگل در دسترس نبود ({exc.__class__.__name__}). پروکسی خروجی را بررسی کنید.") from exc
         data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
         if r.status_code != 200 or not data.get("refresh_token"):
             raise DriveError(f"گوگل اجازه نداد: {data.get('error_description') or data.get('error') or r.status_code}")
@@ -128,8 +129,8 @@ async def finish_connect(code: str, state: str, redirect_uri: str) -> dict:
             info = await http.get("https://openidconnect.googleapis.com/v1/userinfo",
                                   headers={"Authorization": f"Bearer {data['access_token']}"})
             email = info.json().get("email") or ""
-        except Exception:
-            pass
+        except Exception as exc:      # the e-mail is only a label; connecting works without it
+            log.info("google userinfo skipped: %s", exc.__class__.__name__)
     _token.update(value=data["access_token"], expires=time.time() + int(data.get("expires_in") or 3600) - 60)
     save({"refresh_token": data["refresh_token"], "email": email, "oauth_state": "", "connected_at": db.now(),
           "root_id": "", "last_error": ""})
@@ -172,7 +173,7 @@ async def _call(method: str, url: str, **kw) -> dict:
         try:
             r = await http.request(method, url, headers={"Authorization": f"Bearer {token}", **kw.pop("headers", {})}, **kw)
         except Exception as exc:
-            raise DriveError(f"گوگل درایو در دسترس نبود ({exc.__class__.__name__}). پروکسی خروجی را بررسی کنید.")
+            raise DriveError(f"گوگل درایو در دسترس نبود ({exc.__class__.__name__}). پروکسی خروجی را بررسی کنید.") from exc
     if r.status_code == 404:
         raise FileNotFoundError(url)
     data = r.json() if r.content and r.headers.get("content-type", "").startswith("application/json") else {}
@@ -315,10 +316,8 @@ async def _step() -> bool:
     if not row:
         return False
     if row["status"] == "replaced":
-        try:
+        with contextlib.suppress(FileNotFoundError):       # already gone from Drive: nothing to trash
             await _call("PATCH", f"{API}/files/{row['drive_id']}", json={"trashed": True})
-        except FileNotFoundError:
-            pass
         with db.core.tx() as con:
             con.execute("UPDATE drive_files SET status = 'removed' WHERE id = ?", (row["id"],))
         return True
@@ -345,7 +344,7 @@ async def _step() -> bool:
         except FileNotFoundError:               # the folder was deleted in Drive meanwhile
             with db.core.tx() as con:
                 con.execute("DELETE FROM drive_folders")
-            raise DriveError("پوشه در درایو پیدا نشد؛ دوباره ساخته می‌شود")
+            raise DriveError("پوشه در درایو پیدا نشد؛ دوباره ساخته می‌شود") from None
     except DriveError as exc:
         with db.core.tx() as con:
             con.execute("UPDATE drive_files SET attempts = attempts + 1, error = ?, status = CASE WHEN attempts + 1 >= ? "
@@ -364,10 +363,8 @@ async def worker() -> None:
     _loop = asyncio.get_running_loop()
     _wake = asyncio.Event()
     while True:
-        try:
+        with contextlib.suppress(TimeoutError):           # no wake-up in a minute: do the periodic pass anyway
             await asyncio.wait_for(_wake.wait(), timeout=60)
-        except asyncio.TimeoutError:
-            pass
         _wake.clear()
         if not connected():
             continue
