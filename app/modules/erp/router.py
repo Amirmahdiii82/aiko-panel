@@ -1,5 +1,6 @@
 """ERP HTTP API (mounted at /api/erp). Login, users, uploads and the live stream are core endpoints."""
 import asyncio
+import re
 import secrets
 from datetime import date, timedelta
 
@@ -95,11 +96,12 @@ def seller_home(con, user) -> dict:
     sales = db.rows(con.execute(
         """SELECT id, code, date, total, channel, customer_name, status FROM sales
            WHERE seller_id = ? AND date >= ? ORDER BY id DESC LIMIT 30""", (user["id"], start)))
+    month = con.execute("SELECT IFNULL(SUM(total), 0) FROM sales WHERE seller_id = ? AND status = 'done' AND date >= ?",
+                        (user["id"], start)).fetchone()[0]
     held = 0
     if user["account_id"]:
         held = con.execute("SELECT IFNULL(SUM(amount), 0) FROM money_flows WHERE account_id = ?",
                            (user["account_id"],)).fetchone()[0]
-    month = sum(s["total"] for s in sales if s["status"] == "done")
     commission = con.execute("SELECT IFNULL(SUM(commission), 0) FROM sales WHERE seller_id = ? AND status = 'done' AND date >= ?",
                              (user["id"], start)).fetchone()[0]
     return {"seller": True, "sales": sales, "held": int(held), "month_total": month, "commission": int(commission)}
@@ -115,11 +117,11 @@ SELLER_PRODUCT_FIELDS = ("id", "sku", "name", "brand", "category", "price", "sto
 def products(q: str = "", include_inactive: bool = False, user=User):
     sql = """SELECT p.*,
                     (SELECT IFNULL(SUM(i.qty), 0) FROM sale_items i JOIN sales s ON s.id = i.sale_id
-                      WHERE i.product_id = p.id AND s.status = 'done' AND s.date >= date('now', '-30 day')) AS sold_30,
+                      WHERE i.product_id = p.id AND s.status = 'done' AND s.date >= date(?, '-30 day')) AS sold_30,
                     (SELECT IFNULL(SUM(i.qty), 0) FROM sale_items i JOIN sales s ON s.id = i.sale_id
                       WHERE i.product_id = p.id AND s.status = 'done') AS sold_total
              FROM products p WHERE 1 = 1"""
-    args: list = []
+    args: list = [db.today()]
     if not include_inactive:
         sql += " AND p.active = 1"
     if q.strip():
@@ -278,9 +280,16 @@ def sale_detail(sale_id: int, user=User):
     return {"sale": sale, "items": items, "drive": drive.link(receipts.ref("sale", sale_id))}
 
 
+def _reject_reserved_code(body: dict) -> None:
+    """S-<n> / P-<n> belong to the automatic codes: a typed one would collide with a later code-less document."""
+    if re.match(r"\s*[SP]-", str(body.get("code") or ""), re.I):
+        raise HTTPException(400, "کدهای با پیشوند S- و P- برای کدگذاری خودکار رزرو شده‌اند؛ کد دیگری بزنید")
+
+
 @router.post("/sales")
 async def create_sale(request: Request, user=User):
     body = await request.json()
+    _reject_reserved_code(body)
     if user["role"] != "admin":
         today = date.fromisoformat(db.today())
         day = body.get("date") or today.isoformat()
@@ -291,7 +300,11 @@ async def create_sale(request: Request, user=User):
             body["channel"] = "agent"
         body.pop("code", None)
         body.pop("total", None)
-        body.pop("woo_order_id", None)
+        for k in ("woo_order_id", "unit_cost", "fees", "refunded", "source"):
+            body.pop(k, None)
+        for it in body.get("items") or []:
+            if isinstance(it, dict):
+                it.pop("unit_cost", None)
     else:
         body.pop("woo_order_id", None)
         if not body.get("account_id"):
@@ -370,6 +383,7 @@ def purchase_detail(purchase_id: int, user=Admin):
 @router.post("/purchases")
 async def create_purchase(request: Request, user=Admin):
     body = await request.json()
+    _reject_reserved_code(body)
     with db.tx() as con:
         pid = ledger.create_purchase(con, body, user)
     receipts.send("purchase", pid)
@@ -539,8 +553,13 @@ async def create_capital(request: Request, user=Admin):
 @router.delete("/capital/{capital_id}")
 def delete_capital(capital_id: int, user=Admin):
     with db.tx() as con:
+        c = con.execute("SELECT c.*, p.name AS partner FROM capital c JOIN partners p ON p.id = c.partner_id WHERE c.id = ?",
+                        (capital_id,)).fetchone()
+        if not c:
+            raise HTTPException(404, "ردیف پیدا نشد")
         con.execute("DELETE FROM capital WHERE id = ?", (capital_id,))
-        notify.activity(con, "capital_delete", "یک ردیف آورده/برداشت حذف شد", f"توسط {user['name']}",
+        notify.activity(con, "capital_delete", "یک ردیف آورده/برداشت حذف شد",
+                        f"{c['partner']}، {ledger.toman(c['amount'])}، {c['date']} — توسط {user['name']}",
                         user_id=user["id"], level="warning")
         notify.publish_after(con, {"type": "refresh", "scope": "money"})
     return {"ok": True}
@@ -557,8 +576,13 @@ async def create_transfer(request: Request, user=Admin):
 @router.delete("/transfers/{transfer_id}")
 def delete_transfer(transfer_id: int, user=Admin):
     with db.tx() as con:
+        t = con.execute("""SELECT t.*, fa.name AS f, ta.name AS t_name FROM transfers t JOIN accounts fa ON fa.id = t.from_account
+                           JOIN accounts ta ON ta.id = t.to_account WHERE t.id = ?""", (transfer_id,)).fetchone()
+        if not t:
+            raise HTTPException(404, "انتقال پیدا نشد")
         con.execute("DELETE FROM transfers WHERE id = ?", (transfer_id,))
-        notify.activity(con, "transfer_delete", "یک انتقال/تسویه حذف شد", f"توسط {user['name']}",
+        notify.activity(con, "transfer_delete", "یک انتقال/تسویه حذف شد",
+                        f"{t['f']} ← {t['t_name']}، {ledger.toman(t['amount'])}، {t['date']} — توسط {user['name']}",
                         user_id=user["id"], level="warning")
         notify.publish_after(con, {"type": "refresh", "scope": "money"})
     return {"ok": True}
@@ -646,9 +670,6 @@ async def woo_save(request: Request, user=Admin):
             body["pull_minutes"] = stock.pull_minutes(body["pull_minutes"])
         except ValueError:
             raise HTTPException(400, f"فاصلهٔ بررسی سایت باید عددی صحیح بین {stock.PULL_MINUTES[0]} تا {stock.PULL_MINUTES[-1]} دقیقه باشد") from None
-    if any(k in body for k in ("url", "key", "secret", "query_auth")):
-        from ...core import integrations
-        integrations.save_woo({k: body[k] for k in ("url", "key", "secret", "query_auth") if k in body})
     with db.tx() as con:
         s = db.get_setting("woo", {}, con) or {}
         for key in ("pull_minutes", "webhook_secret"):
@@ -797,7 +818,11 @@ EDITABLE_SETTINGS = {"shop", "product_categories", "expense_categories", "channe
 async def save_setting(key: str, request: Request, user=Admin):
     if key not in EDITABLE_SETTINGS:
         raise HTTPException(404, "تنظیم ناشناخته")
-    db.set_setting(key, await request.json())
+    value = await request.json()
+    if key == "channel_accounts" and not (isinstance(value, dict) and all(
+            isinstance(k, str) and (v is None or isinstance(v, int) and not isinstance(v, bool)) for k, v in value.items())):
+        raise HTTPException(400, "تنظیم حساب کانال‌ها نامعتبر است")
+    db.set_setting(key, value)
     return {"ok": True}
 
 
@@ -814,22 +839,6 @@ async def partners_bulk(request: Request, user=Admin):
             raise ledger.LedgerError(f"جمع سهم شرکا باید ۱۰۰ باشد (الان {ledger.fa(round(total or 0, 2))})")
         notify.activity(con, "partners", "سهم شرکا تغییر کرد",
                         "، ".join(f"{p.get('name')}: {ledger.fa(p.get('share'))}٪" for p in body), user_id=user["id"])
-        notify.publish_after(con, {"type": "refresh", "scope": "money"})
-    return {"ok": True}
-
-
-@router.put("/partners/{partner_id}")
-async def partners_update(partner_id: int, request: Request, user=Admin):
-    body = await request.json()
-    with db.tx() as con:
-        p = db.one(con.execute("SELECT * FROM partners WHERE id = ?", (partner_id,)))
-        if not p:
-            raise HTTPException(404, "شریک پیدا نشد")
-        con.execute("UPDATE partners SET name = ?, share = ? WHERE id = ?",
-                    ((body.get("name") or p["name"]).strip(), float(body.get("share", p["share"])), partner_id))
-        total = con.execute("SELECT SUM(share) FROM partners WHERE active = 1").fetchone()[0]
-        if abs((total or 0) - 100) > 0.01:
-            raise ledger.LedgerError(f"جمع سهم شرکا باید ۱۰۰ باشد (الان {ledger.fa(round(total, 2))})")
         notify.publish_after(con, {"type": "refresh", "scope": "money"})
     return {"ok": True}
 

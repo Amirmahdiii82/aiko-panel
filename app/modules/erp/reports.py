@@ -92,10 +92,15 @@ def monthly_series(con, start: str, end: str, max_months: int = 12, channel: str
                          (start, end)):
         m = months.setdefault(jalali.jalali_month_key(r["date"]), {"revenue": 0, "cogs": 0.0, "expenses": 0})
         m["expenses"] += r["amount"]
-    for r in con.execute("""SELECT date, -qty * unit_cost AS amount FROM stock_moves
-                            WHERE kind = 'adjust' AND qty < 0 AND date BETWEEN ? AND ?""", (start, end)):
-        m = months.setdefault(jalali.jalali_month_key(r["date"]), {"revenue": 0, "cogs": 0.0, "expenses": 0})
-        m["expenses"] += r["amount"]
+    loss: dict[tuple[str, int], float] = {}           # shrinkage per month and product, netted as in ledger.shrinkage
+    for r in con.execute("""SELECT date, product_id, -qty * unit_cost AS amount FROM stock_moves
+                            WHERE kind = 'adjust' AND unit_cost IS NOT NULL AND date BETWEEN ? AND ?""",
+                         (start, end)):
+        k = (jalali.jalali_month_key(r["date"]), r["product_id"])
+        loss[k] = loss.get(k, 0) + r["amount"]
+    for (key, _), amount in loss.items():
+        m = months.setdefault(key, {"revenue": 0, "cogs": 0.0, "expenses": 0})
+        m["expenses"] += max(amount, 0)
     out = []
     for key in sorted(months)[-max_months:]:
         m = months[key]

@@ -100,7 +100,7 @@ def balance_sheet(con, as_of: str) -> dict:
     equity.append(_row("سود (زیان) انباشته", profit, indent=1, hint="از ابتدا تا این تاریخ"))
     if abs(adjustment) >= 1:
         equity.append(_row("موجودی اولیه و اصلاحات انبار", adjustment, indent=1,
-                           hint="کالای واردشده بدون پرداخت ثبت‌شده، منهای کسری انبار"))
+                           hint="موجودی اولیه و کالای واردشده بدون پرداخت ثبت‌شده"))
     equity.append(_row("جمع حقوق صاحبان سرمایه", equity_known + adjustment, "subtotal"))
     right = liabilities + equity + [_row("جمع بدهی‌ها و حقوق صاحبان سرمایه", owed_sellers + equity_known + adjustment, "total")]
     return {"as_of": as_of, "assets": assets, "liabilities_equity": right}
