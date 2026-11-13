@@ -145,9 +145,11 @@ def product_detail(product_id: int, user=User):
                FROM stock_moves m LEFT JOIN users u ON u.id = m.user_id
                WHERE m.product_id = ? ORDER BY m.id DESC LIMIT 150""", (product_id,)))
         stats = db.one(con.execute(
-            """SELECT IFNULL(SUM(i.qty), 0) AS qty, IFNULL(SUM(i.line_total), 0) AS revenue,
-                      IFNULL(SUM(i.line_total - i.discount - i.qty * i.unit_cost), 0) AS profit, MAX(s.date) AS last_sale
-               FROM sale_items i JOIN sales s ON s.id = i.sale_id WHERE i.product_id = ? AND s.status = 'done'""",
+            f"""SELECT IFNULL(SUM(i.qty), 0) AS qty,
+                       CAST(ROUND(IFNULL(SUM(i.line_total - i.discount - {reports.EXTRA_DISCOUNT}), 0)) AS INTEGER) AS revenue,
+                       CAST(ROUND(IFNULL(SUM(i.line_total - i.discount - {reports.EXTRA_DISCOUNT} - i.qty * i.unit_cost), 0))
+                            AS INTEGER) AS profit, MAX(s.date) AS last_sale
+                FROM sale_items i JOIN sales s ON s.id = i.sale_id WHERE i.product_id = ? AND s.status = 'done'""",
             (product_id,)))
     if user["role"] != "admin":
         return {"product": {k: p[k] for k in SELLER_PRODUCT_FIELDS}, "moves": [], "stats": None}
@@ -639,6 +641,11 @@ def _webhook_url(request: Request) -> str:
 async def woo_save(request: Request, user=Admin):
     """Sync options only. The site address and keys are the shared connection (PUT /api/integrations)."""
     body = await request.json()
+    if "pull_minutes" in body:
+        try:
+            body["pull_minutes"] = stock.pull_minutes(body["pull_minutes"])
+        except ValueError:
+            raise HTTPException(400, f"فاصلهٔ بررسی سایت باید عددی صحیح بین {stock.PULL_MINUTES[0]} تا {stock.PULL_MINUTES[-1]} دقیقه باشد") from None
     if any(k in body for k in ("url", "key", "secret", "query_auth")):
         from ...core import integrations
         integrations.save_woo({k: body[k] for k in ("url", "key", "secret", "query_auth") if k in body})
@@ -767,12 +774,17 @@ async def woo_webhook(request: Request):
     topic = request.headers.get("x-wc-webhook-topic", "")
     import json
     data = json.loads(body or b"{}")
-    if topic.startswith("order."):
+    if topic == "order.deleted":           # the payload is just {"id": ...}: void the sale like a cancelled order
+        result = await asyncio.to_thread(orders.process_order, {"id": data.get("id"), "status": "trash"})
+        client.wlog("webhook", True, f"{topic} #{data.get('id')}: {result}")
+    elif topic.startswith("order."):
         result = await asyncio.to_thread(orders.process_order, data)
         client.wlog("webhook", True, f"{topic} #{data.get('number') or data.get('id')} ({data.get('status')}): {result}")
     elif topic.startswith("product."):
         # stock, price or a new color changed on the site: read that product again within seconds
-        stock.touch([data.get("parent_id") or data.get("id")])
+        woo_id = data.get("parent_id") or data.get("id")
+        if not stock.is_own_echo(woo_id):
+            stock.touch([woo_id])
     return {"ok": True}
 
 

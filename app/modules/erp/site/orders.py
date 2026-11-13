@@ -12,7 +12,7 @@ from . import client, matching
 COUNTED = {"processing", "completed", "on-hold"}       # WooCommerce has already taken these out of stock
 
 
-CANCELLED = {"cancelled", "refunded", "failed"}
+CANCELLED = {"cancelled", "refunded", "failed", "trash"}       # trash: moved to the bin or deleted on the site
 
 
 TEHRAN_OFFSET = "+03:30"
@@ -122,9 +122,12 @@ def process_order(order: dict, *, quiet: bool = False, catalog: dict | None = No
         if not existing:
             return "ignored"
         if status in CANCELLED and existing["status"] == "done":
-            ledger.void_sale(con, existing["id"], None, f"سفارش در سایت «{status}» شد")
+            ledger.void_sale(con, existing["id"], None, "سفارش در سایت حذف شد" if status == "trash" else f"سفارش در سایت «{status}» شد")
             con.execute("UPDATE sales SET woo_status = ? WHERE id = ?", (status, existing["id"]))
             return "voided"
+        if status in CANCELLED and existing["status"] == "void" and not order.get("line_items"):  # a repeated trash/delete: no figures to apply
+            con.execute("UPDATE sales SET woo_status = ? WHERE id = ?", (status, existing["id"]))
+            return "unchanged"
         if status in COUNTED and existing["status"] == "void":
             if not quiet:
                 notify.activity(con, "sync_warning", f"سفارش لغوشده {existing['code']} در سایت دوباره فعال شد",
@@ -162,7 +165,8 @@ async def pull_orders(since_iso: str | None = None) -> dict:
     counts: dict[str, int] = {}
     async with client.Woo(s) as woo:
         orders = await woo.paged("orders", {"modified_after": since_dt.strftime("%Y-%m-%dT%H:%M:%S"),
-                                            "dates_are_gmt": "true", "orderby": "date", "order": "asc"}, limit_pages=100)
+                                            "dates_are_gmt": "true", "orderby": "date", "order": "asc",
+                                            "_fields": client.ORDER_FIELDS}, limit_pages=100)
     quiet = since_iso is not None            # reading history by hand: no message per old order
     for order in orders:
         result = await asyncio.to_thread(process_order, order, quiet=quiet)

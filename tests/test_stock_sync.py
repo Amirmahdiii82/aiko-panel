@@ -4,84 +4,15 @@ import re
 
 import pytest
 
-from app.core import integrations
 from app.modules.erp import db, ledger
 from app.modules.erp.site import client, matching, stock
 
 from .conftest import H
 
 
-class FakeSite:
-    """Just enough of the WooCommerce REST API: products, colors, stock writes, orders, webhooks."""
-
-    def __init__(self):
-        self.products: dict[int, dict] = {}
-        self.variations: dict[int, dict[int, dict]] = {}
-        self.orders: list[dict] = []
-        self.writes: list[tuple[str, dict]] = []
-        self.webhooks: list[dict] = []
-
-    def add(self, pid, name, stock=None, *, manage=True, price=100_000, type_="simple"):
-        self.products[pid] = {"id": pid, "name": name, "type": type_, "price": str(price), "status": "publish",
-                              "manage_stock": manage, "stock_quantity": stock if manage else None,
-                              "stock_status": "instock", "sku": "", "categories": [], "images": [], "permalink": f"https://shop/{pid}"}
-
-    def add_color(self, pid, vid, label, stock):
-        self.variations.setdefault(pid, {})[vid] = {"id": vid, "attributes": [{"option": label}], "price": "100000",
-                                                    "status": "publish", "manage_stock": True, "stock_quantity": stock,
-                                                    "stock_status": "instock", "sku": "", "image": {}}
-
-    def order(self, oid, pid, qty, status="processing"):
-        """A customer buys on the site: WooCommerce takes it out of stock at once."""
-        self.products[pid]["stock_quantity"] -= qty
-        self.orders.append({"id": oid, "number": str(oid), "status": status, "currency": "IRT",
-                            "date_created": "2026-10-20T10:00:00", "line_items": [
-                                {"product_id": pid, "variation_id": 0, "name": self.products[pid]["name"], "quantity": qty,
-                                 "subtotal": str(qty * 100_000), "total": str(qty * 100_000)}],
-                            "shipping_total": "0", "discount_total": "0", "total": str(qty * 100_000), "total_tax": "0",
-                            "fee_lines": [], "refunds": [], "billing": {}})
-
-    async def request(self, method, path, params=None, json=None):
-        params = params or {}
-        if method == "GET" and path == "products":
-            ids = {int(x) for x in params["include"].split(",")} if params.get("include") else None
-            return [p for p in self.products.values() if ids is None or p["id"] in ids], {"x-wp-totalpages": "1"}
-        m = re.fullmatch(r"products/(\d+)/variations", path)
-        if method == "GET" and m:
-            return list(self.variations.get(int(m[1]), {}).values()), {"x-wp-totalpages": "1"}
-        if method == "POST" and path.endswith("batch"):
-            self.writes.append((path, json))
-            m = re.fullmatch(r"products/(\d+)/variations/batch", path)
-            pool = self.variations[int(m[1])] if m else self.products
-            out = []
-            for u in json["update"]:
-                pool[u["id"]].update({k: v for k, v in u.items() if k != "id"})
-                out.append(dict(pool[u["id"]]))
-            return {"update": out}, {}
-        if method == "GET" and path == "orders":
-            return list(self.orders), {"x-wp-totalpages": "1"}
-        if path == "webhooks" or path.startswith("webhooks/"):
-            if method == "POST":
-                self.webhooks.append(json)
-            return (self.webhooks if method == "GET" else {"id": len(self.webhooks)}), {"x-wp-totalpages": "1"}
-        raise AssertionError(f"unexpected {method} {path}")
-
-
 @pytest.fixture
-def site(owner, monkeypatch):
-    fake = FakeSite()
-
-    async def request(self, method, path, params=None, json=None):
-        return await fake.request(method, path, params, json)
-
-    async def idle(s):                      # the app's own background worker stays out of the way
-        return None
-    monkeypatch.setattr(stock, "_tick", idle)
-    monkeypatch.setattr(stock, "_compared", False)       # every test starts like a freshly started app
-    monkeypatch.setattr(client.Woo, "request", request)
-    integrations.save_woo({"url": "https://shop", "key": "ck", "secret": "cs"})
-    client._save_woo({"last_order_sync": "2026-01-01T00:00:00+00:00"})
-    return fake
+def site(fake_woo):
+    return fake_woo
 
 
 def run(coro):

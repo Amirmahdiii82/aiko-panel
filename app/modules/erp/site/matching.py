@@ -210,8 +210,8 @@ def settle_openings(con, entries: list[dict]) -> int:
             first = con.execute("""SELECT MIN(created_at) FROM stock_moves WHERE product_id = ? AND kind != 'opening'""",
                                 (p["id"],)).fetchone()[0]
             if first:
-                con.execute("""UPDATE stock_moves SET created_at = ? WHERE id = (SELECT MAX(id) FROM stock_moves
-                               WHERE product_id = ? AND kind = 'opening')""", (first, p["id"]))
+                con.execute("""UPDATE stock_moves SET created_at = ?, date = substr(?, 1, 10) WHERE id = (SELECT MAX(id)
+                               FROM stock_moves WHERE product_id = ? AND kind = 'opening')""", (first, first, p["id"]))
             n += 1
         con.execute("UPDATE products SET site_created = 0, woo_stock = ? WHERE id = ?",
                     (site_stock if site_stock is not None else p["woo_stock"], p["id"]))
@@ -236,7 +236,7 @@ def tidy(con, note: str) -> dict:
             merged.append(p["name"])
             continue
         if p["stock"]:
-            ledger.add_move(con, p["id"], -p["stock"], "adjust", note=note, quiet=True)
+            ledger.add_move(con, p["id"], -p["stock"], "adjust", note=note, quiet=True, offset=True)  # a duplicate record, not a loss
         con.execute("UPDATE products SET active = 0, updated_at = ? WHERE id = ?", (db.now(), p["id"]))
         retired.append(p["name"])
     return {"merged": merged, "retired": retired}

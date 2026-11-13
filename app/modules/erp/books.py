@@ -45,9 +45,7 @@ def _stamp(con, table: str, row_id: int, day: str, hour: str = "18:00:00") -> No
 def _counted(con, book: dict, moved: dict[int, int], note: str) -> None:
     """Take back what a recorded document moved: the count already holds it. The counted unit cost stays."""
     for pid, qty in moved.items():
-        before = ledger.get_product(con, pid)["avg_cost"]
-        ledger.add_move(con, pid, -qty, "adjust", note=note, quiet=True)
-        con.execute("UPDATE products SET avg_cost = ? WHERE id = ?", (before, pid))
+        ledger.add_move(con, pid, -qty, "adjust", note=note, quiet=True, date=book["counted"], offset=True)
         con.execute("UPDATE stock_moves SET created_at = ? WHERE id = (SELECT MAX(id) FROM stock_moves WHERE product_id = ?)",
                     (f"{book['counted']}T12:00:00+03:30", pid))
 
@@ -69,8 +67,8 @@ def _product(con, p: dict, label: str, report: dict) -> int:
             ledger.merge_products(con, holder["id"], single["id"], {"id": None}, quiet=True)
             after = ledger.get_product(con, single["id"])["stock"]
             if after != stock:
-                ledger.add_move(con, single["id"], stock - after, "adjust", note=label, quiet=True)
-            con.execute("UPDATE products SET avg_cost = ? WHERE id = ?", (cost, single["id"]))
+                ledger.add_move(con, single["id"], stock - after, "adjust", note=label, quiet=True, offset=True)
+            ledger.set_cost(con, single["id"], cost, label)
             report["merged"].append(single["name"])
         return single["id"]
     if holder:
@@ -125,8 +123,8 @@ def _purchase(con, book: dict, p: dict, pids: dict, report: dict) -> None:
     purchase_id = ledger.create_purchase(con, {"code": p["code"], "date": p["date"], "account_id": None,
                                                "note": p["note"], "items": items}, None, quiet=True)
     _stamp(con, "purchases", purchase_id, p["date"], "12:00:00")
-    for pid, cost in costs.items():
-        con.execute("UPDATE products SET avg_cost = ? WHERE id = ?", (cost, pid))
+    for pid, cost in costs.items():                         # the count's unit cost stays
+        ledger.set_cost(con, pid, cost, p["code"], date=p["date"])
     moved = {}
     for i in items:
         moved[i["product_id"]] = moved.get(i["product_id"], 0) + i["qty"]

@@ -63,3 +63,24 @@ def as_user(c, username, password="secret1"):
     c.post("/api/logout", headers=H)
     c.cookies.clear()
     return login(c, username, password)
+
+
+@pytest.fixture
+def fake_woo(owner, monkeypatch):
+    """A WooCommerce site in memory (tests/fake_woo.py), connected with keys, the app's own sync worker held back and
+    every test starting like a freshly started app (no full comparison yet)."""
+    from app.core import integrations
+    from app.modules.erp.site import client, stock
+    from .fake_woo import FakeWoo, install
+
+    fake = FakeWoo()
+    install(monkeypatch, fake)
+
+    async def idle(s):
+        return None
+    monkeypatch.setattr(stock, "_tick", idle)
+    monkeypatch.setattr(stock, "_compared", False)
+    monkeypatch.setattr(stock, "_pushed", {})
+    integrations.save_woo({"url": "https://shop", "key": "ck", "secret": "cs"})
+    client._save_woo({"last_order_sync": "2026-01-01T00:00:00+00:00"})
+    return fake
