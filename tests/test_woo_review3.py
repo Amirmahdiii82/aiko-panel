@@ -1,11 +1,10 @@
 """Woo review 3: health flapping, re-mapping, error notices, failed-order retry, quiet/old, delete stamp, paging."""
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import httpx
-import pytest
 
-from app.modules.erp import db, ledger
+from app.modules.erp import db
 from app.modules.erp.site import client, orders, stock
 
 from .test_characterize_site import _linked, _order, _stock, run
@@ -107,9 +106,12 @@ def test_failed_order_is_retried_by_id_and_cursor_moves(fake_woo, monkeypatch):
 
 # 5 ------------------------------------------------------------------
 def test_old_is_decided_by_the_change_time():
-    now = datetime.now(timezone.utc)
-    f = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S")
-    old_order_fresh_change = {"date_created": f(now - timedelta(days=3)), "date_modified_gmt": f(now - timedelta(minutes=5))}
+    now = datetime.now(UTC)
+    def f(d):
+        return d.strftime("%Y-%m-%dT%H:%M:%S")
+
+    old_order_fresh_change = {
+        "date_created": f(now - timedelta(days=3)), "date_modified_gmt": f(now - timedelta(minutes=5))}
     fresh_order_old_change = {"date_created": f(now), "date_modified_gmt": f(now - timedelta(hours=7))}
     assert not orders._is_old(old_order_fresh_change) and orders._is_old(fresh_order_old_change)
 

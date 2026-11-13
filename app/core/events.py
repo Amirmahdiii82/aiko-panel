@@ -10,9 +10,10 @@ If the app ever outgrows one process, only the transport changes (e.g. Redis pub
 callers keep using these functions.
 """
 import asyncio
+import contextlib
 import json
 import logging
-from typing import Callable
+from collections.abc import Callable
 
 log = logging.getLogger("aiko.events")
 
@@ -44,10 +45,9 @@ def unsubscribe(q: asyncio.Queue) -> None:
 
 def _deliver(event: dict) -> None:
     for q in list(_clients):
-        try:
+        # a stalled browser just misses events; it refreshes on reconnect
+        with contextlib.suppress(asyncio.QueueFull):
             q.put_nowait(event)
-        except asyncio.QueueFull:   # a stalled browser just misses events; it refreshes on reconnect
-            pass
 
 
 def publish(event: dict) -> None:

@@ -11,7 +11,8 @@ tapped, `text` what they typed. `user` is the panel owner bound to the chat. Flo
 """
 import re
 from dataclasses import dataclass, field
-from typing import Callable, NamedTuple
+from typing import NamedTuple
+from collections.abc import Callable
 
 from .text import fa, fold, toman  # noqa: F401 — re-exported for flows
 

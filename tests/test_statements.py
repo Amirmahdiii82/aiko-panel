@@ -3,7 +3,6 @@ import io
 
 from app.modules.erp import db, ledger
 
-from .conftest import H
 
 OWNER = {"id": None, "name": "امیر"}
 
@@ -72,7 +71,7 @@ def test_cash_flow_ties_opening_to_closing(owner):
 def test_opening_stock_without_a_payment_is_one_explained_line(owner):
     with db.tx() as con:
         ledger.create_product(con, {"name": "کالای موجودی اولیه", "stock": 5, "avg_cost": 100_000}, None, quiet=True)
-    s = owner.get(f"/api/erp/statements?period=all").json()
+    s = owner.get("/api/erp/statements?period=all").json()
     right = s["balance"]["liabilities_equity"]
     assert amount(right, "موجودی اولیه و اصلاحات انبار") == 500_000
     assert amount(s["balance"]["assets"], "جمع دارایی‌ها") == amount(right, "جمع بدهی‌ها و حقوق صاحبان سرمایه")

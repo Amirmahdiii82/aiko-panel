@@ -1,4 +1,5 @@
 """ERP module: inventory, quick sale, sales from every channel, purchases, expenses, partner accounts, WooCommerce sync."""
+import contextlib
 from pathlib import Path
 
 from ...core import db as core_db
@@ -51,10 +52,8 @@ def _nightly_site_check() -> None:
     """Every night the last two weeks of website orders are read again: anything both the webhook and the polling
     missed is caught (importing the whole history is a one-time action on the site page)."""
     if client.configured() and not history.running():
-        try:
+        with contextlib.suppress(client.WooError):
             history.start(None, recent_days=14)
-        except client.WooError:
-            pass
 
 
 async def startup() -> None:

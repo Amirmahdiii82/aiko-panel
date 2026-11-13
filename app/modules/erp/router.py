@@ -396,7 +396,9 @@ def woo_save(body: Json, user=Admin):
         try:
             body["pull_minutes"] = stock.pull_minutes(body["pull_minutes"])
         except ValueError:
-            raise HTTPException(400, f"فاصلهٔ بررسی سایت باید عددی صحیح بین {stock.PULL_MINUTES[0]} تا {stock.PULL_MINUTES[-1]} دقیقه باشد") from None
+            raise HTTPException(
+                400, f"فاصلهٔ بررسی سایت باید عددی صحیح بین {stock.PULL_MINUTES[0]} تا {stock.PULL_MINUTES[-1]} دقیقه باشد"
+            ) from None
     queries.save_woo_options(body)
     stock.wake()                       # thread-safe (call_soon_threadsafe)
     return _woo_public(client.settings())
@@ -482,7 +484,8 @@ async def woo_webhook(request: Request):
         result = await asyncio.to_thread(orders.process_order, {"id": data.get("id"), "status": "trash"})
         client.wlog("webhook", True, f"{topic} #{data.get('id')}: {result}")
     elif topic.startswith("order."):
-        result = await asyncio.to_thread(orders.safe_process, data)      # a failing order: the pull retries it, the site is not told to resend
+        # a failing order: the pull retries it, the site is not told to resend
+        result = await asyncio.to_thread(orders.safe_process, data)
         client.wlog("webhook", result != "failed", f"{topic} #{data.get('number') or data.get('id')} ({data.get('status')}): {result}")
     elif topic.startswith("product."):
         # stock, price or a new color changed on the site: read that product again within seconds

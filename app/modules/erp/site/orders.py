@@ -5,7 +5,7 @@ one sale (by order id); later changes update or void it.
 import asyncio
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 from .. import db, ledger, notify, receipts
 from . import client, matching
@@ -146,7 +146,7 @@ def _void_for_cancelled(con, existing: dict, status: str, modified) -> str:
     ledger.void_sale(con, existing["id"], None, "سفارش در سایت حذف شد" if status == "trash" else f"سفارش در سایت «{status}» شد",
                      restock=not (status == "trash" and existing["woo_status"] == "completed"))   # Woo does not restock either
     if status == "trash" and not modified:       # a delete carries no time: a late older update must not revive it
-        modified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        modified = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S")
     con.execute("UPDATE sales SET woo_status = ?, woo_modified = COALESCE(?, woo_modified) WHERE id = ?",
                 (status, modified, existing["id"]))
     return "voided"
@@ -178,7 +178,8 @@ def _update_sale(con, existing: dict, order: dict, fig: dict, status: str, modif
                         "سفارش اقلام نداشت؛ لطفاً بررسی کنید و در صورت نیاز فروش را دوباره ثبت کنید.",
                         level="warning", link=f"#/erp/sales/{existing['id']}", notify=True)
     paid = 1 if status in ("processing", "completed") else existing["paid"]
-    changed_money = not rebuilt and existing["status"] == "done" and (fig["total"], fig["refunded"]) != (existing["total"], existing["refunded"])
+    changed_money = (not rebuilt and existing["status"] == "done"
+                     and (fig["total"], fig["refunded"]) != (existing["total"], existing["refunded"]))
     con.execute("""UPDATE sales SET woo_status = ?, paid = ?, total = ?, refunded = ?, shipping = ?, fees = ?, tax = ?,
                    woo_modified = COALESCE(?, woo_modified), updated_at = ?,
                    woo_lines = ? WHERE id = ?""",
@@ -214,7 +215,8 @@ def process_order(order: dict, *, quiet: bool = False, catalog: dict | None = No
             return "ignored"
         if status in CANCELLED and existing["status"] == "done":
             return _void_for_cancelled(con, existing, status, modified)
-        if status in CANCELLED and existing["status"] == "void" and not order.get("line_items"):  # a repeated trash/delete: no figures to apply
+        # a repeated trash/delete: no figures to apply
+        if status in CANCELLED and existing["status"] == "void" and not order.get("line_items"):
             con.execute("UPDATE sales SET woo_status = ? WHERE id = ?", (status, existing["id"]))
             return "unchanged"
         return _update_sale(con, existing, order, fig, status, modified, catalog, quiet)
@@ -244,12 +246,12 @@ def _is_old(order: dict) -> bool:
     """Old = not changed for a while (a refund or payment on an old order is news; a catch-up after an outage is not)."""
     try:
         if order.get("date_modified_gmt"):
-            changed = datetime.fromisoformat(order["date_modified_gmt"]).replace(tzinfo=timezone.utc)
+            changed = datetime.fromisoformat(order["date_modified_gmt"]).replace(tzinfo=UTC)
         else:
             changed = datetime.fromisoformat(order["date_created"]).replace(tzinfo=db.TZ)
     except (KeyError, TypeError, ValueError):
         return False
-    return datetime.now(timezone.utc) - changed > timedelta(hours=QUIET_AFTER_HOURS)
+    return datetime.now(UTC) - changed > timedelta(hours=QUIET_AFTER_HOURS)
 
 
 _orderby = "modified"       # falls back to "date" for the life of the process when the site rejects it
@@ -274,10 +276,10 @@ async def pull_orders(since_iso: str | None = None) -> dict:
         return {"created": 0}
     since = since_iso or s.get("last_order_sync")
     if not since:
-        since = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        since = datetime.now(UTC).replace(microsecond=0).isoformat()
         client._save_woo({"last_order_sync": since})
         return {"created": 0, "note": "از این لحظه به بعد سفارش‌ها خوانده می‌شوند"}
-    started = datetime.now(timezone.utc).replace(microsecond=0)
+    started = datetime.now(UTC).replace(microsecond=0)
     # a small overlap so an order modified during the previous request is never missed
     since_dt = datetime.fromisoformat(since.replace("Z", "+00:00")) - timedelta(minutes=2)
     counts: dict[str, int] = {}

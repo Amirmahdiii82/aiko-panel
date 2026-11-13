@@ -120,29 +120,27 @@ class FakeWoo:
             return self._page([p for p in self.products.values() if ids is None or p["id"] in ids], params)
         if m := re.fullmatch(r"products/(\d+)", path):
             return self._one(self.products, int(m[1]), method, body)
-        if m := re.fullmatch(r"products/(\d+)/variations", path):
-            if method == "GET":
-                return self._page(list(self.variations.get(int(m[1]), {}).values()), params)
+        if (m := re.fullmatch(r"products/(\d+)/variations", path)) and method == "GET":
+            return self._page(list(self.variations.get(int(m[1]), {}).values()), params)
         if m := re.fullmatch(r"products/(\d+)/variations/(\d+)", path):
             return self._one(self.variations[int(m[1])], int(m[2]), method, body)
-        if m := re.fullmatch(r"(products|products/(\d+)/variations)/batch", path):
-            if method == "POST":
-                self.writes.append((path, body))
-                pool = self.variations.setdefault(int(m[2]), {}) if m[2] else self.products
-                out = {"create": [], "update": [], "delete": []}
-                for u in body.get("update", []):
-                    if u["id"] not in pool:
-                        out["update"].append({"id": u["id"], "error": {"code": "invalid_id", "message": "Invalid ID."}})
-                        continue
-                    pool[u["id"]].update({k: v for k, v in u.items() if k != "id"})
-                    out["update"].append(dict(pool[u["id"]]))
-                for c in body.get("create", []):
-                    new = {"id": max(pool, default=1000) + 1, **c}
-                    pool[new["id"]] = new
-                    out["create"].append(new)
-                for i in body.get("delete", []):
-                    out["delete"].append(pool.pop(i))
-                return out
+        if (m := re.fullmatch(r"(products|products/(\d+)/variations)/batch", path)) and method == "POST":
+            self.writes.append((path, body))
+            pool = self.variations.setdefault(int(m[2]), {}) if m[2] else self.products
+            out = {"create": [], "update": [], "delete": []}
+            for u in body.get("update", []):
+                if u["id"] not in pool:
+                    out["update"].append({"id": u["id"], "error": {"code": "invalid_id", "message": "Invalid ID."}})
+                    continue
+                pool[u["id"]].update({k: v for k, v in u.items() if k != "id"})
+                out["update"].append(dict(pool[u["id"]]))
+            for c in body.get("create", []):
+                new = {"id": max(pool, default=1000) + 1, **c}
+                pool[new["id"]] = new
+                out["create"].append(new)
+            for i in body.get("delete", []):
+                out["delete"].append(pool.pop(i))
+            return out
         if path == "orders" and method == "GET":
             wanted = params.get("status")
             after = params.get("modified_after")

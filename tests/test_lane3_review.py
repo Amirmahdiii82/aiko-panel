@@ -144,7 +144,8 @@ def test_video_content_stream_keeps_retention_codes(owner, monkeypatch, code):
 # ---------------------------------------------------------------- 5. research failure leaves no stuck row
 def test_research_that_blows_up_early_ends_as_failed(owner, monkeypatch):
     with research.db.tx() as c:
-        np_id = c.execute("INSERT INTO new_products (name, status, created_at, updated_at) VALUES ('abc test', 'running', 'x', 'x')").lastrowid
+        np_id = c.execute(
+            "INSERT INTO new_products (name, status, created_at, updated_at) VALUES ('abc test', 'running', 'x', 'x')").lastrowid
 
     def boom(_):
         raise RuntimeError("brands broke")

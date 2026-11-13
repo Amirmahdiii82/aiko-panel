@@ -1,13 +1,10 @@
 """Site orders: edits, status changes, replaced typed sales, stale payloads, failing orders, health, catch-up."""
-import asyncio
-import copy
 
-import pytest
 
-from app.modules.erp import db, ledger, statements
+from app.modules.erp import db, ledger
 from app.modules.erp.site import client, orders, stock
 
-from .test_characterize_site import _linked, _order, _sale, _stock, run
+from .test_characterize_site import _linked, _order, _stock, run
 from .test_woo_review import _pl
 
 
@@ -39,7 +36,7 @@ def test_order_edited_on_the_site_rebuilds_lines_cogs_and_stock(fake_woo):
     assert after["id"] == first["id"] and after["code"] == first["code"] and after["status"] == "done"
     assert after["subtotal"] == 2 * 540_000 + 70_000 and after["cogs"] == 300_000 and after["total"] == 1_150_000
     assert (_stock(a)["stock"], _stock(b)["stock"]) == (8, 9) and _stock(a)["woo_state"] == "pending"
-    assert [(l[0], l[1]) for l in _lines(1)] == [(a, 2), (b, 1)]
+    assert [(ln[0], ln[1]) for ln in _lines(1)] == [(a, 2), (b, 1)]
     edited["line_items"].pop()                                  # an item removed again: its stock comes back
     edited["total"] = str(2 * 540_000)
     orders.process_order(edited)
@@ -47,7 +44,7 @@ def test_order_edited_on_the_site_rebuilds_lines_cogs_and_stock(fake_woo):
 
 
 def test_unchanged_order_does_not_touch_lines(fake_woo):
-    pid = _linked()
+    _linked()
     orders.process_order(_order(2, qty=1))
     with db.read() as con:
         before = con.execute("SELECT COUNT(*), MAX(id) FROM stock_moves").fetchone()[:]
@@ -189,7 +186,7 @@ def test_failing_and_recovery_are_announced_once_and_last_success_shown(fake_woo
 # ---------------------------------------------------------------- WOO-10
 
 def test_old_orders_in_a_catch_up_are_quiet(fake_woo):
-    pid = _linked()
+    _linked()
     fake_woo.add(10, "رژ لب", 10)
     fake_woo.order(91, 10, 1)                              # created 2026-10-20: long ago
     run(orders.pull_orders())

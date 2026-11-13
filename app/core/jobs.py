@@ -6,7 +6,7 @@ a single uvicorn worker comfortably serves a shop's team.)
 """
 import asyncio
 import logging
-from typing import Awaitable, Callable
+from collections.abc import Awaitable, Callable
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -64,10 +64,10 @@ def spawn(coro: Awaitable, name: str | None = None):
     Safe to call from request handlers running in the thread pool."""
     try:
         asyncio.get_running_loop()
-    except RuntimeError:
+    except RuntimeError as exc:
         loop = events.loop()
         if loop is None:
-            raise RuntimeError("the app event loop is not running")
+            raise RuntimeError("the app event loop is not running") from exc
         fut = asyncio.run_coroutine_threadsafe(coro, loop)
         fut.add_done_callback(lambda f: f.cancelled() or not f.exception() or
                               log.error("task %s failed", name, exc_info=f.exception()))

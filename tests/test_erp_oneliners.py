@@ -74,7 +74,8 @@ def test_bug18_seller_30_day_total_counts_every_sale(owner):
     make_user(owner, "sara", {"erp": "seller"})
     as_user(owner, "sara")
     for _ in range(32):
-        owner.post("/api/erp/sales", json={"channel": "in_person", "items": [{"product_id": pid, "qty": 0 + 1, "unit_price": 1000}]}, headers=H)
+        owner.post("/api/erp/sales", headers=H,
+                   json={"channel": "in_person", "items": [{"product_id": pid, "qty": 0 + 1, "unit_price": 1000}]})
     home = owner.get("/api/home").json()["erp"]
     assert len(home["sales"]) == 30 and home["month_total"] == 32_000
 

@@ -23,7 +23,8 @@ def test_f4_editing_the_note_keeps_the_commission(owner):
 def test_f6_void_without_restock_keeps_avg_cost(owner):
     with db.tx() as con:
         pid = _product(con, stock=10, avg_cost=100_000)
-        sid = ledger.create_sale(con, {"items": [{"product_id": pid, "qty": 1, "unit_price": 300_000, "unit_cost": 80_000}]}, None, quiet=True)
+        sid = ledger.create_sale(
+            con, {"items": [{"product_id": pid, "qty": 1, "unit_price": 300_000, "unit_cost": 80_000}]}, None, quiet=True)
     before = _avg(pid)
     with db.tx() as con:
         ledger.void_sale(con, sid, None, "x", restock=False)

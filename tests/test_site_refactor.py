@@ -71,4 +71,4 @@ def test_hot_queries_use_the_new_indexes(data_dir):
 
 
 def test_app_init_creates_the_indexes(client, data_dir):
-    assert ERP_IDX <= _indexes(data_dir / "erp.db") and PRICING_IDX <= _indexes(data_dir / "pricing.db")
+    assert _indexes(data_dir / "erp.db") >= ERP_IDX and _indexes(data_dir / "pricing.db") >= PRICING_IDX

@@ -65,7 +65,8 @@ def _wait(c, gid, status, tries=40):
 def test_video_payload_keeps_only_allowed_fields():
     out = validation.video_payload({"model": "google/veo-3", "prompt": "a lipstick", "duration": 8, "aspect_ratio": "16:9",
                                     "generate_audio": False, "seed": 7})
-    assert out == {"model": "google/veo-3", "prompt": "a lipstick", "duration": 8, "aspect_ratio": "16:9", "generate_audio": False, "seed": 7}
+    assert out == {"model": "google/veo-3", "prompt": "a lipstick", "duration": 8, "aspect_ratio": "16:9",
+                   "generate_audio": False, "seed": 7}
 
 
 @pytest.mark.parametrize("body", [
@@ -120,8 +121,8 @@ def test_image_generation_saves_files(owner, upstream):
 
 def test_svg_output_is_served_as_attachment(owner, upstream):
     _configure(owner)
-    r = owner.post("/api/media/generate", json={"kind": "image", "models": [{"id": "a/b"}], "fields": {"prompt": "logo", "output_format": "svg"}},
-                   headers=H)
+    fields = {"prompt": "logo", "output_format": "svg"}
+    r = owner.post("/api/media/generate", json={"kind": "image", "models": [{"id": "a/b"}], "fields": fields}, headers=H)
     g = _wait(owner, r.json()["items"][0]["id"], "completed")
     f = owner.get(g["outputs"][0]["url"])
     assert f.headers["content-type"].startswith("image/svg+xml") and f.headers["content-disposition"].startswith("attachment")

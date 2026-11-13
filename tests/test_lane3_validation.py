@@ -29,7 +29,8 @@ BAD = [
 
 @pytest.mark.parametrize("method,path,body", BAD)
 def test_malformed_bodies_are_422_not_500(owner, method, path, body):
-    kw = {"content": body, "headers": {**H, "content-type": "application/json"}} if isinstance(body, bytes) else {"json": body, "headers": H}
+    kw = ({"content": body, "headers": {**H, "content-type": "application/json"}} if isinstance(body, bytes)
+          else {"json": body, "headers": H})
     r = getattr(owner, method)(path, **kw)
     assert r.status_code == 422, (path, r.text)
     assert "داده نامعتبر" in r.json()["detail"]
@@ -38,7 +39,8 @@ def test_malformed_bodies_are_422_not_500(owner, method, path, body):
 def test_good_bodies_keep_their_shapes(owner):
     assert owner.post("/api/activity/seen", json={"id": 3}, headers=H).json() == {"ok": True}
     assert owner.post("/api/activity/seen", json={}, headers=H).json() == {"ok": True}
-    assert owner.put("/api/notify", json={"bot": "bale", "chat_ids": " 1,2 ", "kinds": {"media.video_done": False}}, headers=H).json() == {"ok": True}
+    body = {"bot": "bale", "chat_ids": " 1,2 ", "kinds": {"media.video_done": False}}
+    assert owner.put("/api/notify", json=body, headers=H).json() == {"ok": True}
     n = owner.get("/api/notify").json()
     assert n["chat_ids"] == "1,2" and next(k for k in n["kinds"] if k["key"] == "media.video_done")["on"] is False
     assert owner.put("/api/drive", json={"cap_mb": 50}, headers=H).status_code == 200            # clamped, not rejected

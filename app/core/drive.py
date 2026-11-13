@@ -224,7 +224,8 @@ async def ensure_folder(parts: list[str]) -> str:
 
 async def _upload(path: Path, name: str, folder_id: str) -> str:
     meta = {"name": name, "parents": [folder_id]}
-    mime = "application/pdf" if path.suffix.lower() == ".pdf" else f"image/{'jpeg' if path.suffix.lower() in ('.jpg', '.jpeg') else path.suffix.lower().lstrip('.')}"
+    ext = path.suffix.lower()
+    mime = "application/pdf" if ext == ".pdf" else f"image/{'jpeg' if ext in ('.jpg', '.jpeg') else ext.lstrip('.')}"
     boundary = secrets.token_hex(12)
     body = (f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{json.dumps(meta, ensure_ascii=False)}\r\n"
             f"--{boundary}\r\nContent-Type: {mime}\r\n\r\n").encode() + path.read_bytes() + f"\r\n--{boundary}--".encode()

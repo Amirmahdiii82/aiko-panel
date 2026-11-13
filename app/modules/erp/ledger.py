@@ -30,8 +30,8 @@ class LedgerError(ValueError):
 def _int(value, field: str, minimum: int | None = 0) -> int:
     try:
         v = int(round(float(value or 0)))
-    except (TypeError, ValueError):
-        raise LedgerError(f"مقدار «{field}» عدد نیست")
+    except (TypeError, ValueError) as exc:
+        raise LedgerError(f"مقدار «{field}» عدد نیست") from exc
     if minimum is not None and v < minimum:
         raise LedgerError(f"مقدار «{field}» نمی‌تواند کمتر از {fa(minimum)} باشد")
     return v
@@ -393,10 +393,8 @@ def _sale_totals(data: dict, items: list[dict], seller: dict | None) -> dict:
     else:
         discount = _int(data.get("discount"), "تخفیف")
     shipping = _int(data.get("shipping"), "هزینه ارسال")
-    if "total" in data and data["total"] not in (None, ""):
-        total = _int(data["total"], "مبلغ کل")
-    else:
-        total = subtotal - discount + shipping
+    has_total = "total" in data and data["total"] not in (None, "")
+    total = _int(data["total"], "مبلغ کل") if has_total else subtotal - discount + shipping
     if total < 0:
         raise LedgerError("تخفیف از مبلغ فروش بیشتر است")
     commission = 0
@@ -508,7 +506,8 @@ def void_sale(con, sale_id: int, user: dict | None, reason: str = "", *, restock
     con.execute("DELETE FROM expenses WHERE sale_id = ?", (sale_id,))
     who = user["name"] if user else "سایت"
     if not restock:
-        notify.activity(con, "sale_void", f"سفارش تکمیل‌شده {sale['code'].removeprefix('WEB-')} در سایت حذف شد؛ فروش بدون برگرداندن کالا باطل شد",
+        notify.activity(con, "sale_void",
+                        f"سفارش تکمیل‌شده {sale['code'].removeprefix('WEB-')} در سایت حذف شد؛ فروش بدون برگرداندن کالا باطل شد",
                         "فروش باطل شد ولی کالا به انبار برنگشت (ووکامرس هم برنمی‌گرداند)؛ بهای کالا در «کسری و ضایعات انبار» آمد.",
                         level="warning", link=f"#/erp/sales/{sale_id}", notify=True)
         notify.publish_after(con, {"type": "refresh", "scope": "sales"})
@@ -591,7 +590,8 @@ def update_sale(con, sale_id: int, data: dict, user: dict) -> None:
         con.execute(f"UPDATE sales SET {', '.join(sets)}, updated_at = ? WHERE id = ?", (*args, db.now(), sale_id))
         if "date" in data:
             con.execute("UPDATE expenses SET date = ? WHERE sale_id = ?", (_date(data["date"]), sale_id))
-        if "seller_id" in data and sale["status"] == "done" and int(data["seller_id"] or 0) != (sale["seller_id"] or 0):  # only a new seller
+        # only a new seller
+        if "seller_id" in data and sale["status"] == "done" and int(data["seller_id"] or 0) != (sale["seller_id"] or 0):
             sale = db.one(con.execute("SELECT * FROM sales WHERE id = ?", (sale_id,)))
             seller = db.one(con.execute("SELECT name, account_id, commission_pct FROM users WHERE id = ?",
                                         (sale["seller_id"],))) if sale["seller_id"] else None
@@ -626,7 +626,7 @@ def create_purchase(con, data: dict, user: dict | None, *, quiet: bool = False) 
         else:
             get_product(con, int(pid))
         lines.append({"product_id": int(pid), "qty": qty, "unit_cost": unit_cost, "line_total": int(round(qty * unit_cost))})
-    subtotal = sum(l["line_total"] for l in lines)
+    subtotal = sum(ln["line_total"] for ln in lines)
     shipping = _int(data.get("shipping"), "هزینه حمل")
     total = subtotal + shipping
     cur = con.execute(
@@ -638,19 +638,19 @@ def create_purchase(con, data: dict, user: dict | None, *, quiet: bool = False) 
     purchase_id = cur.lastrowid
     if not data.get("code"):
         con.execute("UPDATE purchases SET code = ? WHERE id = ?", (f"P-{purchase_id}", purchase_id))
-    for l in lines:
-        share = (shipping * l["line_total"] / subtotal) if subtotal else (shipping / len(lines))
-        landed = l["unit_cost"] + share / l["qty"]
+    for ln in lines:
+        share = (shipping * ln["line_total"] / subtotal) if subtotal else (shipping / len(lines))
+        landed = ln["unit_cost"] + share / ln["qty"]
         con.execute("""INSERT INTO purchase_items (purchase_id, product_id, qty, unit_cost, landed_cost, line_total)
                        VALUES (?, ?, ?, ?, ?, ?)""",
-                    (purchase_id, l["product_id"], l["qty"], l["unit_cost"], landed, l["line_total"]))
-        add_move(con, l["product_id"], l["qty"], "purchase", unit_cost=landed, ref_type="purchase", ref_id=purchase_id,
+                    (purchase_id, ln["product_id"], ln["qty"], ln["unit_cost"], landed, ln["line_total"]))
+        add_move(con, ln["product_id"], ln["qty"], "purchase", unit_cost=landed, ref_type="purchase", ref_id=purchase_id,
                  user_id=user["id"] if user else None, quiet=True, date=_date(data.get("date")))
-    fill_missing_costs(con, [l["product_id"] for l in lines])
+    fill_missing_costs(con, [ln["product_id"] for ln in lines])
     if not quiet:
         supplier = f" از {data.get('supplier')}" if data.get("supplier") else ""
         notify.activity(con, "purchase", f"📦 خرید کالا{supplier}",
-                        f"{fa(sum(l['qty'] for l in lines))} عدد در {fa(len(lines))} قلم — {toman(total)}",
+                        f"{fa(sum(ln['qty'] for ln in lines))} عدد در {fa(len(lines))} قلم — {toman(total)}",
                         user_id=user["id"] if user else None, link=f"#/erp/purchases/{purchase_id}")
     notify.publish_after(con, {"type": "refresh", "scope": "purchases"})
     return purchase_id

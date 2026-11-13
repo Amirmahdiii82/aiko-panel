@@ -10,10 +10,11 @@
   count); a product linked as a whole to a site product with colors is not sent until it is split.
 """
 import asyncio
+import contextlib
 import json
 import logging
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 
 from ....core import config
@@ -305,7 +306,7 @@ async def refresh(*, full: bool = False, parents=None, changed_since: str | None
     The caller holds client.sync_lock()."""
     global _compared, _retry_errors
     _retry_errors = True
-    started_at = datetime.now(timezone.utc).replace(microsecond=0)
+    started_at = datetime.now(UTC).replace(microsecond=0)
     await orders.pull_orders()
     async with client.Woo() as site:
         if full:
@@ -541,10 +542,8 @@ async def worker() -> None:
     _wake = asyncio.Event()
     ledger.sync_wake = wake
     while True:
-        try:
+        with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(_wake.wait(), timeout=15)
-        except asyncio.TimeoutError:
-            pass
         _wake.clear()
         await asyncio.sleep(1.2)   # gather a burst of changes into one request
         s = client.settings()
