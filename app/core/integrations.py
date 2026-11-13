@@ -102,8 +102,8 @@ async def test_woo() -> dict:
         params.update(consumer_key=s["key"], consumer_secret=s["secret"])
     else:
         auth = (s["key"], s["secret"])
-    async with httpx.AsyncClient(timeout=httpx.Timeout(45, connect=15), follow_redirects=True,
-                                 headers={"User-Agent": UA}) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(45, connect=15), follow_redirects=True, trust_env=False,
+                                 headers={"User-Agent": UA}) as client:      # the shop is Iranian: not the environment's proxy
         try:
             r = await client.get(f"{s['url']}/wp-json/wc/v3/products", params=params, auth=auth)
         except httpx.HTTPError as exc:

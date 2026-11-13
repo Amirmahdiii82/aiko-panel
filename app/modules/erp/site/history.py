@@ -36,8 +36,11 @@ def _set_state(**changes) -> None:
         notify.publish_after(con, {"type": "site_sync", "state": s})
 
 
+_queued = False       # set before the job is spawned: two clicks in a row must not start two syncs
+
+
 def running() -> bool:
-    return client.sync_lock().locked()
+    return _queued or client.sync_lock().locked()
 
 
 def start(user: dict | None = None, *, recent_days: int | None = None) -> None:
@@ -49,12 +52,20 @@ def start(user: dict | None = None, *, recent_days: int | None = None) -> None:
         raise client.WooError("اول در «تنظیمات ← اتصال‌ها» کلیدهای ووکامرس را وارد کنید")
     if not recent_days:
         _set_state(running=True, step="catalog", started_at=db.now(), error="", by=(user or {}).get("name") or "خودکار")
-    jobs.spawn(run(user, recent_days=recent_days), name="erp.site_history")
+    global _queued
+    _queued = True
+    try:
+        jobs.spawn(run(user, recent_days=recent_days), name="erp.site_history")
+    except Exception:
+        _queued = False
+        raise
 
 
 async def run(user: dict | None = None, *, recent_days: int | None = None) -> dict:
+    global _queued
     full = not recent_days
     async with client.sync_lock():
+        _queued = False
         try:
             if full:
                 _set_state(running=True, step="catalog")

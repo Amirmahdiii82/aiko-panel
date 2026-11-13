@@ -110,7 +110,7 @@ function statusCard(st) {
         <span class="sync-orb ${c.errors ? "bad" : attention ? "paused" : ""}">${icon("refresh-cw")}</span>
         <div>
           <h2>${headline}</h2>
-          <p class="small muted mt8">${fa(c.ok || 0)} از ${fa(linked)} محصول وصل‌شده هماهنگ${c.checked_at ? ` — آخرین بررسی ${when(c.checked_at)}` : ""}${hooksOn(s) ? "، سفارش‌ها فوری می‌آیند" : ""}</p>
+          <p class="small muted mt8">${fa(c.ok || 0)} از ${fa(linked)} محصول وصل‌شده هماهنگ${c.checked_at ? ` — آخرین بررسی ${when(c.checked_at)}` : ""}${s.last_ok_at ? ` — آخرین همگام‌سازی موفق ${when(s.last_ok_at)}` : ""}${hooksOn(s) ? "، سفارش‌ها فوری می‌آیند" : ""}</p>
           ${attention ? html`<p class="small muted mt8">${fa(attention)} مورد در وضعیت خطا، حذف‌شده از سایت، بدون شمارش سایت یا نیازمند تفکیک رنگ است.</p>` : ""}
           ${c.unlinked ? html`<p class="small muted mt8">${fa(c.unlinked)} محصول فعال در پنل اتصال سایت ندارد؛ این عدد با ناموجودی انبار فرق دارد. <a href="#/erp/products?f=unlinked">دیدن محصولات بدون اتصال</a></p>` : ""}
           ${countStates.map((x) => html`<p class="small muted mt8">شمارش مرجع «${x.label}» (${fa(x.products)} ردیف، ${fa(x.units)} عدد): ${x.applied ? "اعمال شده و به سایت رفته" : `در انتظار بررسی کامل بعدی (${fa(x.recognised)} از ${fa(x.products)} ردیف در سایت پیدا شد)`}.</p>`)}

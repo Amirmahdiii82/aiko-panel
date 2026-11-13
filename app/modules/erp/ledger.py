@@ -507,6 +507,50 @@ def void_sale(con, sale_id: int, user: dict | None, reason: str = "", *, restock
     notify.publish_after(con, {"type": "refresh", "scope": "sales"})
 
 
+def replace_sale_lines(con, sale_id: int, items: list[dict]) -> None:
+    """A site order was edited (or came back from cancelled): the sale keeps its id and code, its lines and stock
+    moves are redone from `items` (product_id, name, qty, unit_price, line_total, discount, optional unit_cost) and
+    the sale is counted again. Money fields other than subtotal/cogs are the caller's to set."""
+    sale = db.one(con.execute("SELECT * FROM sales WHERE id = ?", (sale_id,)))
+    if not sale:
+        raise LedgerError("فروش پیدا نشد")
+    pids = {r[0] for r in con.execute(
+        "SELECT DISTINCT product_id FROM stock_moves WHERE ref_type = 'sale' AND ref_id = ?", (sale_id,))}
+    con.execute("DELETE FROM stock_moves WHERE ref_type = 'sale' AND ref_id = ?", (sale_id,))
+    con.execute("DELETE FROM sale_items WHERE sale_id = ?", (sale_id,))
+    for pid in pids:
+        recompute_product(con, pid)
+    cogs = 0.0
+    for it in items:
+        cost = it.get("unit_cost")
+        if cost is None:
+            cost = get_product(con, it["product_id"])["avg_cost"] if it["product_id"] else 0
+        cogs += it["qty"] * cost
+        con.execute("""INSERT INTO sale_items (sale_id, product_id, name, qty, unit_price, unit_cost, line_total, discount)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (sale_id, it["product_id"], it["name"], it["qty"], it["unit_price"], cost, it["line_total"], it["discount"]))
+        if it["product_id"]:
+            add_move(con, it["product_id"], -it["qty"], "sale", ref_type="sale", ref_id=sale_id, quiet=True, date=sale["date"])
+    con.execute("UPDATE sales SET status = 'done', subtotal = ?, cogs = ?, updated_at = ? WHERE id = ?",
+                (sum(i["line_total"] for i in items), cogs, db.now(), sale_id))
+    notify.publish_after(con, {"type": "refresh", "scope": "sales"})
+
+
+def void_replaced(con, sale_id: int, reason: str) -> list[dict]:
+    """A typed/sheet sale that its exact site order replaces: voided (never deleted, its id stays), goods back in
+    stock for the new sale to take, no message. Returns its items so their costs can be kept."""
+    sale = db.one(con.execute("SELECT * FROM sales WHERE id = ?", (sale_id,)))
+    items = db.rows(con.execute("SELECT * FROM sale_items WHERE sale_id = ?", (sale_id,)))
+    con.execute("UPDATE sales SET status = 'void', note = TRIM(IFNULL(note, '') || ' ' || ?), updated_at = ? WHERE id = ?",
+                (f"[ابطال: {reason}]", db.now(), sale_id))
+    for it in items:
+        if it["product_id"]:
+            add_move(con, it["product_id"], it["qty"], "sale_void", unit_cost=it["unit_cost"], ref_type="sale",
+                     ref_id=sale_id, note="جایگزین شدن با سفارش سایت", quiet=True, date=sale["date"])
+    con.execute("DELETE FROM expenses WHERE sale_id = ?", (sale_id,))
+    return items
+
+
 SALE_META = ("date", "channel", "customer_name", "customer_phone", "paid", "account_id", "note", "seller_id")
 
 

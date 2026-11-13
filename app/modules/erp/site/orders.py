@@ -3,10 +3,13 @@ Webhooks deliver them instantly; pull_orders() reads recently changed orders as 
 one sale (by order id); later changes update or void it.
 """
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 
 from .. import db, ledger, notify, receipts
 from . import client, matching
+
+log = logging.getLogger("aiko.erp.site.orders")
 
 
 COUNTED = {"processing", "completed", "on-hold"}       # WooCommerce has already taken these out of stock
@@ -16,6 +19,9 @@ CANCELLED = {"cancelled", "refunded", "failed", "trash"}       # trash: moved to
 
 
 TEHRAN_OFFSET = "+03:30"
+
+
+QUIET_AFTER_HOURS = 6     # a catch-up after an outage: orders older than this arrive without a message each
 
 
 PULL_PAGES = 100          # pages of orders per run; a longer backlog continues at the next run from the saved cursor
@@ -55,6 +61,27 @@ def order_figures(order: dict) -> dict:
             "discount": client.to_toman(order.get("discount_total"), currency)}
 
 
+def _items(con, fig: dict, catalog: dict | None) -> tuple[list[dict], int]:
+    """The sale lines of an order (products created for site products the panel does not have yet)."""
+    items, created_products = [], 0
+    for li in fig["lines"]:
+        mapped = _map_line(con, li["woo_id"], li["variation_id"]) if li["woo_id"] else None
+        if mapped:
+            pid = mapped["id"]
+        elif li["woo_id"]:
+            pid = matching.ensure_product(con, li, catalog)
+            created_products += 1
+        else:
+            pid = None          # a custom line added by hand in the order
+        items.append({"product_id": pid, "name": li["name"], "keep_name": True, "qty": li["qty"],
+                      "unit_price": li["unit_price"], "line_total": li["line_total"], "discount": li["discount"]})
+    return items, created_products
+
+
+def _key(items) -> list:
+    return sorted((i["product_id"] or 0, i["qty"], i["line_total"], i["discount"]) for i in items)
+
+
 def _local_ts(order: dict) -> str:
     raw = (order.get("date_created") or "")[:19]
     return f"{raw}{TEHRAN_OFFSET}" if len(raw) == 19 else db.now()
@@ -69,19 +96,11 @@ def process_order(order: dict, *, quiet: bool = False, catalog: dict | None = No
     fig = order_figures(order)
     with db.tx() as con:
         existing = db.one(con.execute("SELECT * FROM sales WHERE woo_order_id = ?", (oid,)))
+        modified = order.get("date_modified_gmt")
+        if existing and modified and existing["woo_modified"] and modified < existing["woo_modified"]:
+            return "stale"            # an older payload (a late webhook) must not undo a newer state
         if status in COUNTED and not existing:
-            items, created_products = [], 0
-            for li in fig["lines"]:
-                mapped = _map_line(con, li["woo_id"], li["variation_id"]) if li["woo_id"] else None
-                if mapped:
-                    pid = mapped["id"]
-                elif li["woo_id"]:
-                    pid = matching.ensure_product(con, li, catalog)
-                    created_products += 1
-                else:
-                    pid = None          # a custom line added by hand in the order
-                items.append({"product_id": pid, "name": li["name"], "keep_name": True, "qty": li["qty"],
-                              "unit_price": li["unit_price"], "line_total": li["line_total"], "discount": li["discount"]})
+            items, created_products = _items(con, fig, catalog)
             if not items:
                 return "empty"
             created = (order.get("date_created") or db.today())[:10]
@@ -90,7 +109,7 @@ def process_order(order: dict, *, quiet: bool = False, catalog: dict | None = No
             replaced = None
             if twin:
                 # keep the purchase cost the sheet knew for each product; everything else comes from the site
-                old = ledger.delete_sale(con, twin["id"])
+                old = ledger.void_replaced(con, twin["id"], f"جایگزین با سفارش سایت WEB-{order.get('number') or oid}")
                 costs = {i["product_id"]: i["unit_cost"] for i in old if i["product_id"] and i["unit_cost"]}
                 for it in items:
                     if it["product_id"] in costs:
@@ -111,6 +130,7 @@ def process_order(order: dict, *, quiet: bool = False, catalog: dict | None = No
                 "paid": status != "on-hold", "account_id": account, "woo_order_id": oid, "woo_status": status,
                 "note": note,
             }, None, quiet=quiet)
+            con.execute("UPDATE sales SET woo_modified = ? WHERE id = ?", (modified, sale_id))
             if quiet:
                 ts = _local_ts(order)
                 con.execute("UPDATE sales SET created_at = ?, updated_at = ? WHERE id = ?", (ts, ts, sale_id))
@@ -127,31 +147,75 @@ def process_order(order: dict, *, quiet: bool = False, catalog: dict | None = No
         if status in CANCELLED and existing["status"] == "done":
             ledger.void_sale(con, existing["id"], None, "سفارش در سایت حذف شد" if status == "trash" else f"سفارش در سایت «{status}» شد",
                              restock=not (status == "trash" and existing["woo_status"] == "completed"))   # Woo does not restock either
-            con.execute("UPDATE sales SET woo_status = ? WHERE id = ?", (status, existing["id"]))
+            con.execute("UPDATE sales SET woo_status = ?, woo_modified = COALESCE(?, woo_modified) WHERE id = ?",
+                        (status, modified, existing["id"]))
             return "voided"
         if status in CANCELLED and existing["status"] == "void" and not order.get("line_items"):  # a repeated trash/delete: no figures to apply
             con.execute("UPDATE sales SET woo_status = ? WHERE id = ?", (status, existing["id"]))
             return "unchanged"
-        if status in COUNTED and existing["status"] == "void":
+        revived = status in COUNTED and existing["status"] == "void" and bool(fig["lines"])
+        items, _ = _items(con, fig, catalog) if status in COUNTED and fig["lines"] else ([], 0)
+        old_items = db.rows(con.execute("SELECT * FROM sale_items WHERE sale_id = ?", (existing["id"],)))
+        rebuilt = bool(items) and (revived or (existing["status"] == "done" and _key(items) != _key(old_items)))
+        if rebuilt:
+            costs = {i["product_id"]: i["unit_cost"] for i in old_items if i["product_id"] and i["unit_cost"]}
+            for it in items:
+                it["unit_cost"] = costs.get(it["product_id"])
+            ledger.replace_sale_lines(con, existing["id"], items)       # same sale id and code; stock follows the new lines
+            con.execute("UPDATE sales SET discount = ? WHERE id = ?", (fig["discount"], existing["id"]))
+            existing = {**existing, "status": "done"}
             if not quiet:
-                notify.activity(con, "sync_warning", f"سفارش لغوشده {existing['code']} در سایت دوباره فعال شد",
-                                "موجودی خودکار کم نشد؛ لطفاً بررسی کنید و در صورت نیاز فروش را دوباره ثبت کنید.",
+                notify.activity(con, "sync_warning", f"سفارش سایت {existing['code']} در سایت ویرایش شد",
+                                "اقلام فروش و موجودی طبق سفارش جدید اصلاح شد." if not revived else
+                                "سفارش لغوشده دوباره فعال شد؛ فروش دوباره شمرده و از موجودی کم شد.",
                                 level="warning", link=f"#/erp/sales/{existing['id']}", notify=True)
+        elif status in COUNTED and existing["status"] == "void" and not quiet:
+            notify.activity(con, "sync_warning", f"سفارش لغوشده {existing['code']} در سایت دوباره فعال شد",
+                            "سفارش اقلام نداشت؛ لطفاً بررسی کنید و در صورت نیاز فروش را دوباره ثبت کنید.",
+                            level="warning", link=f"#/erp/sales/{existing['id']}", notify=True)
         paid = 1 if status in ("processing", "completed") else existing["paid"]
-        changed_money = existing["status"] == "done" and (fig["total"], fig["refunded"]) != (existing["total"], existing["refunded"])
+        changed_money = not rebuilt and existing["status"] == "done" and (fig["total"], fig["refunded"]) != (existing["total"], existing["refunded"])
         con.execute("""UPDATE sales SET woo_status = ?, paid = ?, total = ?, refunded = ?, shipping = ?, fees = ?, tax = ?,
-                       updated_at = ? WHERE id = ?""",
+                       woo_modified = COALESCE(?, woo_modified), updated_at = ? WHERE id = ?""",
                     (status, paid, fig["total"] if existing["status"] == "done" else existing["total"], fig["refunded"],
-                     fig["shipping"], fig["fees"], fig["tax"], db.now(), existing["id"]))
+                     fig["shipping"], fig["fees"], fig["tax"], modified, db.now(), existing["id"]))
         if changed_money and not quiet:
             notify.activity(con, "sync_warning", f"مبلغ سفارش سایت {existing['code']} تغییر کرد",
                             f"{ledger.toman(existing['total'])} ← {ledger.toman(fig['total'])}"
                             + (f" (برگشت وجه {ledger.toman(fig['refunded'])})" if fig["refunded"] else ""),
                             level="warning", link=f"#/erp/sales/{existing['id']}", notify=True)
-        if changed_money:            # a refund or a changed order: a new invoice replaces the old one
+        if changed_money or rebuilt:            # a refund or a changed order: a new invoice replaces the old one
             con.after_commit.append(lambda: receipts.website_invoice(existing["id"]))
         notify.publish_after(con, {"type": "refresh", "scope": "sales"})
         return "updated"
+
+
+_warned: set = set()      # order ids already reported as failing: one warning, not one per tick
+
+
+def safe_process(order: dict, **kw) -> str:
+    """process_order for the sync paths: one bad order is logged and reported once ("failed"), never stops the rest."""
+    try:
+        result = process_order(order, **kw)
+    except Exception as exc:
+        log.exception("site order %s failed", order.get("id"))
+        if order.get("id") not in _warned:
+            _warned.add(order.get("id"))
+            reason = str(exc) if isinstance(exc, ledger.LedgerError) else exc.__class__.__name__
+            with db.tx() as con:
+                notify.activity(con, "sync_warning", f"سفارش سایت #{order.get('number') or order.get('id')} وارد پنل نشد",
+                                f"{reason}. بررسی بعدی دوباره تلاش می‌کند.", level="warning", link="#/erp/site", notify=True)
+        return "failed"
+    _warned.discard(order.get("id"))
+    return result
+
+
+def _is_old(order: dict) -> bool:
+    try:
+        created = datetime.fromisoformat(order["date_created"]).replace(tzinfo=db.TZ)
+    except (KeyError, TypeError, ValueError):
+        return False
+    return datetime.now(db.TZ) - created > timedelta(hours=QUIET_AFTER_HOURS)
 
 
 async def pull_orders(since_iso: str | None = None) -> dict:
@@ -170,13 +234,14 @@ async def pull_orders(since_iso: str | None = None) -> dict:
     quiet = since_iso is not None            # reading history by hand: no message per old order
     params = {"modified_after": since_dt.strftime("%Y-%m-%dT%H:%M:%S"), "dates_are_gmt": "true", "orderby": "modified",
               "order": "asc", "_fields": client.ORDER_FIELDS, "per_page": 100}
-    seen, done = 0, False
+    seen, done, failed = 0, False, 0
     async with client.Woo(s) as woo:
         for page in range(1, PULL_PAGES + 1):
             data, headers = await woo.request("GET", "orders", {**params, "page": page})
             for order in data:
-                result = await asyncio.to_thread(process_order, order, quiet=quiet)
+                result = await asyncio.to_thread(safe_process, order, quiet=quiet or _is_old(order))
                 counts[result] = counts.get(result, 0) + 1
+                failed += result == "failed"
             seen += len(data)
             try:
                 done = page >= int(headers["x-wp-totalpages"])
@@ -187,9 +252,9 @@ async def pull_orders(since_iso: str | None = None) -> dict:
                 break
             # oldest change first: everything up to here is done, so a long backlog moves on even if a later page fails
             modified = (data[-1].get("date_modified_gmt") or "")[:19]
-            if modified and not quiet:
+            if modified and not quiet and not failed:      # a failed order stays inside the window and is retried
                 client._save_woo({"last_order_sync": f"{modified}+00:00"})
-    if done:
+    if done and not failed:
         client._save_woo({"last_order_sync": started.isoformat()})
     if seen:
         client.wlog("pull_orders", True, f"{seen} سفارش بررسی شد: {counts}" + ("" if done else " (ادامه در بررسی بعدی)"))

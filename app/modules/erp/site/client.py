@@ -232,11 +232,13 @@ def _entry(p: dict, currency: str) -> dict:
 
 def _variation_entry(parent: dict, v: dict, currency: str) -> dict:
     label = " / ".join(a.get("option") or "" for a in v.get("attributes") or []) or f"#{v['id']}"
+    shared = v.get("manage_stock") == "parent" and parent.get("manage_stock") and isinstance(parent.get("stock"), int)
     return {**parent, "variation_id": v["id"], "type": "variation", "name": f"{parent['name']} — {label}",
             "variation_label": label, "price": to_toman(v.get("price"), currency),
             "image": (v.get("image") or {}).get("src") or parent["image"], "status": v.get("status"),
             # "parent": the color uses the product's shared stock; it has no count of its own
-            "manage_stock": v.get("manage_stock") is True, "stock": v.get("stock_quantity"),
+            "manage_stock": v.get("manage_stock") is True,
+            "stock": parent["stock"] if shared else v.get("stock_quantity"),
             "in_stock": v.get("stock_status") in ("instock", "onbackorder"), "sku": v.get("sku") or ""}
 
 

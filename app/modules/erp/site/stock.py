@@ -151,7 +151,9 @@ def reconcile(con, entries: list[dict], *, parents=None, full: bool = False) -> 
             site = sum(x["stock"] for x in colors) if colors and all(_counts(x) for x in colors) else None
             state = "whole"
         elif not _counts(e):
-            site, state = None, "pending" if p["woo_counted"] else "nocount"
+            # a color whose stock is kept on the parent product shows the parent's number but is not sent anything
+            site = e.get("stock") if isinstance(e.get("stock"), int) else None
+            state = "pending" if p["woo_counted"] else "nocount"
         elif site == max(0, p["stock"]):
             state = "ok"                            # already the same: nothing to send
         elif p["woo_state"] in ("pending", "error"):
@@ -305,8 +307,9 @@ async def refresh(*, full: bool = False, parents=None, changed_since: str | None
     return report
 
 
-async def push_pending() -> dict:
-    """Set the site to the panel's number for every product waiting to be sent."""
+async def push_pending(_again: bool = False) -> dict:
+    """Set the site to the panel's number for every product waiting to be sent. Orders are read right before; a
+    customer who buys while we send is read right after, and the corrected number goes out in a second round."""
     s = client.settings()
     if not client.configured(s) or not _compared:
         return {"pushed": 0, "errors": 0}
@@ -356,6 +359,11 @@ async def push_pending() -> dict:
             notify.activity(con, "sync_error", "⚠️ به‌روزرسانی موجودی سایت ناموفق بود",
                             f"{ledger.fa(errors)} محصول ارسال نشد. صفحه «اتصال سایت» را ببینید.", level="danger",
                             link="#/erp/site", notify=True, bot="on_sync_error")
+    if not _again and pushed:
+        late = await orders.pull_orders()            # an order made between the first read and the write above
+        if late.get("created") or late.get("updated") or late.get("voided"):
+            again = await push_pending(True)
+            return {"pushed": pushed + again["pushed"], "errors": errors + again["errors"]}
     return {"pushed": pushed, "errors": errors}
 
 
@@ -478,6 +486,27 @@ async def _tick(s: dict) -> None:
     await push_pending()
 
 
+_failing = False
+
+
+def _health(ok: bool, detail: str = "") -> None:
+    """The owner hears once when the site sync starts failing and once when it recovers (not on every tick);
+    the time of the last good round is kept for the site page."""
+    global _failing
+    if ok and (_failing or _now() - _timers.get("ok_saved", float("-inf")) > 60):
+        _timers["ok_saved"] = _now()
+        client._save_woo({"last_ok_at": db.now()})
+    if ok == (not _failing):
+        return
+    _failing = not ok
+    with db.tx() as con:
+        if _failing:
+            notify.activity(con, "sync_error", "⚠️ همگام‌سازی با سایت ناموفق است", f"{detail}. هر چند دقیقه دوباره تلاش می‌شود.",
+                            level="danger", link="#/erp/site", notify=True, bot="on_sync_error")
+        else:
+            notify.activity(con, "sync_ok", "✅ همگام‌سازی با سایت دوباره برقرار شد", level="success", link="#/erp/site", notify=True)
+
+
 async def worker() -> None:
     global _loop, _wake
     _loop = asyncio.get_running_loop()
@@ -497,8 +526,11 @@ async def worker() -> None:
             async with client.sync_lock():
                 await _tick(s)
                 await _hooks_tick()
+            if _now() >= _timers["pause"]:
+                _health(True)
         except client.WooError as exc:
             client.wlog("worker", False, str(exc))
+            _health(False, str(exc))
             now = _now()           # the site is unreachable or refused: try again in two minutes
             _timers.update(pause=now + 120, full=min(_timers["full"], now - FULL_EVERY + 300))
         except Exception:   # never let the worker die

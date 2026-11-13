@@ -799,8 +799,8 @@ async def woo_webhook(request: Request):
         result = await asyncio.to_thread(orders.process_order, {"id": data.get("id"), "status": "trash"})
         client.wlog("webhook", True, f"{topic} #{data.get('id')}: {result}")
     elif topic.startswith("order."):
-        result = await asyncio.to_thread(orders.process_order, data)
-        client.wlog("webhook", True, f"{topic} #{data.get('number') or data.get('id')} ({data.get('status')}): {result}")
+        result = await asyncio.to_thread(orders.safe_process, data)      # a failing order: the pull retries it, the site is not told to resend
+        client.wlog("webhook", result != "failed", f"{topic} #{data.get('number') or data.get('id')} ({data.get('status')}): {result}")
     elif topic.startswith("product."):
         # stock, price or a new color changed on the site: read that product again within seconds
         woo_id = data.get("parent_id") or data.get("id")
