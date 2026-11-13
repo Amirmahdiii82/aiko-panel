@@ -114,3 +114,16 @@ def test_the_books_wait_for_the_count_and_only_go_to_the_shop_they_were_made_for
         assert books.apply(con) is None                         # the count it follows has not been applied yet
         db.set_setting("stock_counts_applied", [COUNT], con)
         assert books.apply(con)["label"] == "دفتر آزمایشی"
+
+
+def test_startup_does_not_apply_books_but_the_cli_does(monkeypatch, data_dir):
+    calls = []
+    monkeypatch.setattr(books, "apply_shipped", lambda: calls.append(1))
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+    with TestClient(create_app()):
+        pass
+    assert calls == []
+    books.main()
+    assert calls == [1]
