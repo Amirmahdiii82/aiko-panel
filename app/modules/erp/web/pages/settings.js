@@ -1,8 +1,7 @@
 // ERP settings (Settings → فروشگاه و حسابداری): staff profiles (commission, partner, default account), partners &
 // accounts, channel defaults, categories, and the Excel export. Logins, module access, bot notifications, backups and
 // passwords are other sections of Settings, or the profile page.
-import { $, api, confirmBox, delegate, esc, fa, html, icon, isOwner, parseNum, sheet, toast } from "/static/js/kit.js";
-import { avatar, emptyState, formData, selectOptions } from "/static/js/kit.js";
+import { $, api, avatar, confirmBox, delegate, emptyState, esc, fa, formData, html, icon, isOwner, parseNum, selectOptions, sheet, toast } from "/static/js/kit.js";
 import { openAccount } from "./money.js";
 import { accountOptions, CHANNEL_ICON, erp, refreshMe } from "../erp.js";
 
@@ -19,7 +18,7 @@ export async function render(view, params, { setTitle, base = "#/settings/erp" }
   const draw = async () => {
     view.innerHTML = String(html`<div class="stack">
       <div class="chips scroll">${TABS.map((t) => html`<a class="chip ${t.key === tab ? "on" : ""}" href="${base}/${t.key}">${icon(t.ico, "sm")}${t.label}</a>`)}</div>
-      <div id="tab"><div class="skeleton" style="height:300px"></div></div></div>`);
+      <div id="tab"><div class="skeleton h300"></div></div></div>`);
     const el = $("#tab", view);
     if (tab === "staff") await staffTab(el);
     if (tab === "partners") await partnersTab(el);
@@ -38,16 +37,16 @@ async function staffTab(el) {
       <div class="card-head"><h2>${icon("users")} افراد با دسترسی به فروشگاه</h2><span class="spacer"></span>
         ${isOwner() ? html`<a class="btn sm primary" href="#/settings/team">${icon("user-plus", "sm")} کاربر جدید / دسترسی‌ها</a>` : ""}
         <p>ساخت کاربر، رمز و اینکه هر نفر به کدام بخش‌ها دسترسی دارد در «تیم و دسترسی‌ها» است. اینجا فقط اطلاعات فروشگاهی هر نفر.</p></div>
-      <div class="list">${users.map((u) => html`<div class="list-item clickable" data-user="${u.id}">
+      <div class="list">${users.map((u) => html`<div class="list-item clickable" tabindex="0" data-user="${u.id}">
         ${avatar(u.name)}<div class="grow"><div class="title">${u.name} <span class="muted small ltr">@${u.username}</span></div>
           <div class="sub">${u.role === "admin" ? "مدیر فروشگاه" : "فروشنده (فقط ثبت فروش و دیدن موجودی)"}${u.commission_pct ? `، پورسانت ${fa(u.commission_pct)}٪` : ""}${u.account_name ? `، ${u.account_name}` : ""}</div></div>
         ${u.active ? "" : html`<span class="badge">غیرفعال</span>`}${icon("chevron-left", "sm")}</div>`)}</div>
     </section>
     <section class="card">
       <h3>${icon("info", "sm")} فروشنده چیست؟</h3>
-      <p class="small mt8" style="line-height:2">برای دوستی که از طرف شما می‌فروشد در «تیم و دسترسی‌ها» یک کاربر بسازید و نقش فروشگاه را «فروشنده» بگذارید.
+      <p class="small mt8 prose">برای دوستی که از طرف شما می‌فروشد در «تیم و دسترسی‌ها» یک کاربر بسازید و نقش فروشگاه را «فروشنده» بگذارید.
         او از گوشی وارد می‌شود، فروش را ثبت می‌کند و همان لحظه:</p>
-      <ul class="small" style="line-height:2;padding-inline-start:20px">
+      <ul class="small prose prose-list">
         <li>موجودی انبار کم می‌شود و اگر تمام شد در سایت هم ناموجود می‌شود،</li>
         <li>به شما اعلان می‌آید (در برنامه و اگر تنظیم کرده باشید در بله/تلگرام)،</li>
         <li>پول آن فروش در حساب «پول نزد …» می‌ماند تا وقتی تحویل بدهد (منهای پورسانت).</li>
@@ -62,10 +61,10 @@ function staffForm(u, done) {
   const s = sheet({
     title: `اطلاعات فروشگاهی ${u.name}`,
     body: html`<div class="stack s12" id="uf">
-      <div class="field"><label>پورسانت از هر فروش (٪)</label><input class="input" name="commission_pct" data-num value="${fa(u.commission_pct || 0)}" inputmode="decimal"></div>
+      <label class="field"><span class="label">پورسانت از هر فروش (٪)</span><input class="input" name="commission_pct" data-num value="${fa(u.commission_pct || 0)}" inputmode="decimal"></label>
       ${u.role === "admin" ? html`<div class="form-grid">
-        <div class="field"><label>شریک مربوط</label><select class="select" name="partner_id">${selectOptions(erp.me.partners.map((p) => ({ value: p.id, label: p.name })), u.partner_id, "—")}</select></div>
-        <div class="field"><label>حساب پیش‌فرض پرداخت‌ها</label><select class="select" name="account_id">${accountOptions(u.account_id, { includeEmpty: "—" })}</select></div>
+        <label class="field"><span class="label">شریک مربوط</span><select class="select" name="partner_id">${selectOptions(erp.me.partners.map((p) => ({ value: p.id, label: p.name })), u.partner_id, "—")}</select></label>
+        <label class="field"><span class="label">حساب پیش‌فرض پرداخت‌ها</span><select class="select" name="account_id">${accountOptions(u.account_id, { includeEmpty: "—" })}</select></label>
       </div>` : html`<p class="small muted">پول فروش‌های این فروشنده در حساب «پول نزد ${u.name}» ثبت می‌شود.</p>`}
     </div>`,
     foot: html`<button class="btn primary" id="save">${icon("check")} ذخیره</button><button class="btn ghost" data-close>انصراف</button>`,
@@ -89,14 +88,14 @@ async function partnersTab(el) {
     <section class="card">
       <div class="card-head"><h2>${icon("handshake")} شرکا و سهم هر کدام</h2><p>جمع سهم‌ها باید ۱۰۰ باشد. تسویه شرکا بر همین اساس حساب می‌شود.</p></div>
       <div class="stack s12" id="pf">${erp.me.partners.map((p) => html`<div class="row nowrap" data-pid="${p.id}">
-        ${avatar(p.name)}<input class="input" data-pname value="${p.name}" style="flex:1">
-        <div class="input-wrap" style="width:120px"><input class="input has-suffix" data-pshare value="${fa(p.share)}" inputmode="decimal"><span class="suffix">٪</span></div></div>`)}</div>
+        ${avatar(p.name)}<input class="input grow" data-pname value="${p.name}" aria-label="نام شریک">
+        <div class="input-wrap" style="width:120px"><input class="input has-suffix" data-pshare aria-label="سهم شریک (درصد)" value="${fa(p.share)}" inputmode="decimal"><span class="suffix">٪</span></div></div>`)}</div>
       <button class="btn primary mt16" id="save-p">${icon("check")} ذخیره سهم‌ها</button>
     </section>
     <section class="card">
       <div class="card-head"><h2>${icon("wallet")} حساب‌ها</h2><span class="spacer"></span><button class="btn sm soft" id="add-acc">${icon("plus", "sm")} حساب جدید</button>
         <p>کارت‌های شخصی شرکا، درگاه سایت، صندوق نقدی و … — هر پرداخت و دریافتی به یکی از این‌ها نسبت داده می‌شود.</p></div>
-      <div class="list">${money.accounts.map((a) => html`<div class="list-item clickable" data-acc="${a.id}">
+      <div class="list">${money.accounts.map((a) => html`<div class="list-item clickable" tabindex="0" data-acc="${a.id}">
         <span class="feed-icon">${icon(a.kind === "partner" ? "credit-card" : a.kind === "agent" ? "user" : "landmark")}</span>
         <div class="grow"><div class="title">${a.name}</div><div class="sub">${a.kind === "partner" ? `کارت شخصی ${a.partner_name || ""}` : a.kind === "agent" ? "پول نزد فروشنده" : "حساب فروشگاه"}${a.note ? "، " + a.note : ""}</div></div>
         ${a.active ? "" : html`<span class="badge">غیرفعال</span>`}${icon("pencil", "sm")}</div>`)}</div>
@@ -121,7 +120,7 @@ function listsTab(el) {
   const listEditor = (key, title, items) => html`<section class="card" data-list="${key}">
     <div class="card-head"><h2>${title}</h2></div>
     <div class="chips" data-items>${items.map((c) => html`<span class="chip">${c}<button class="btn icon xs ghost" data-del="${c}" aria-label="حذف ${c}" style="width:22px;height:22px">${icon("x", "sm")}</button></span>`)}</div>
-    <div class="row nowrap mt12"><input class="input sm" data-new placeholder="مورد جدید"><button class="btn sm soft" data-add>${icon("plus", "sm")} افزودن</button></div>
+    <div class="row nowrap mt12"><input class="input sm" data-new placeholder="مورد جدید" aria-label="مورد جدید"><button class="btn sm soft" data-add>${icon("plus", "sm")} افزودن</button></div>
   </section>`;
   el.innerHTML = String(html`<div class="stack">
     <section class="card">
@@ -138,8 +137,8 @@ function listsTab(el) {
     <section class="card">
       <div class="card-head"><h2>${icon("store")} فروشگاه</h2></div>
       <div class="form-grid" id="shop">
-        <div class="field"><label>نام فروشگاه</label><input class="input" name="name" value="${st.shop?.name || ""}"></div>
-        <div class="field"><label>حد پیش‌فرض هشدار موجودی (برای محصولات جدید)</label><input class="input" name="low_stock" data-num value="${fa(st.shop?.low_stock ?? 2)}"></div>
+        <label class="field"><span class="label">نام فروشگاه</span><input class="input" name="name" value="${st.shop?.name || ""}"></label>
+        <label class="field"><span class="label">حد پیش‌فرض هشدار موجودی (برای محصولات جدید)</span><input class="input" name="low_stock" data-num value="${fa(st.shop?.low_stock ?? 2)}"></label>
       </div>
       <button class="btn primary mt16" id="save-shop">${icon("check")} ذخیره</button>
     </section>

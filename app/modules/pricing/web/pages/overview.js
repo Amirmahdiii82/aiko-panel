@@ -43,7 +43,7 @@ export async function render(view, params, { setTitle }) {
 
     view.innerHTML = String(html`<div class="stack pricing">
       ${statusCard}
-      ${s.stale ? html`<div class="callout warn">${icon("clock")}<div style="flex:1">
+      ${s.stale ? html`<div class="callout warn">${icon("clock")}<div class="grow">
         <b>${n(s.stale)} محصول با قیمت‌های قدیمی رقبا مقایسه شده‌اند</b> (قدیمی‌ترین: ${ago(s.as_of)}). قیمت رقبا ممکن است عوض شده باشد؛ قبل از تصمیم، بروزرسانی کنید.
         ${!P.meta.schedule.length ? raw(` بروزرسانی خودکار خاموش است؛ <a href="#/settings/pricing">زمان‌بندی روزانه</a> بگذارید تا این اتفاق نیفتد.`) : ""}</div></div>` : ""}
       <section class="p-hero">
@@ -61,7 +61,7 @@ export async function render(view, params, { setTitle }) {
         </div>
       </section>
       ${s.pending_reviews ? html`<a class="callout" href="#/pricing/review" style="text-decoration:none;align-items:center">${icon("eye")}
-        <div style="flex:1"><b>${n(s.pending_reviews)} تطبیق منتظر تأیید شماست.</b>
+        <div class="grow"><b>${n(s.pending_reviews)} تطبیق منتظر تأیید شماست.</b>
         این آگهی‌ها شبیه محصولات شما هستند ولی مطمئن نبودیم؛ تا تأیید نکنید در محاسبات شمرده نمی‌شوند.</div>
         <span class="btn sm soft">بررسی ${icon("chevron-left", "sm")}</span></a>` : ""}
       <section class="card">
@@ -140,24 +140,24 @@ function crawlStatus(m, s) {
     <span class="badge ${failed ? "bad" : "ok"}">${icon(failed ? "cloud-off" : "circle-check")}${failed ? "آخرین اجرا ناموفق بود" : "آخرین بروزرسانی"}</span>
     <span class="small">${ago(last?.finished_at)}</span>
     <span class="small muted">${next ? `بروزرسانی خودکار بعدی: ساعت ${next}` : "بروزرسانی خودکار خاموش است"}</span>
-    <span class="spacer" style="flex:1"></span>
+    <span class="spacer grow"></span>
     <a class="btn sm ghost" href="/api/pricing/export.csv">${icon("download", "sm")} خروجی اکسل</a>
     ${canEdit() ? html`<button class="btn sm soft phone-only" data-crawl>${icon("refresh-cw", "sm")} بروزرسانی الان</button>` : ""}
   </div>`;
 }
 
 function tile(k, label, value, foot, ico) {
-  return html`<button class="kpi" data-k="${k}"><span class="k-icon">${icon(ico)}</span>
+  return html`<button class="kpi" data-k="${k}">
     <span class="k-label">${label}</span><span class="k-value num">${value}</span><span class="k-foot">${foot}</span></button>`;
 }
 function riskRow(r) {
-  return html`<div class="list-item clickable" data-pid="${r.id}">${img(r.image)}
+  return html`<div class="list-item clickable" tabindex="0" data-pid="${r.id}">${img(r.image)}
     <div class="grow"><div class="title ellipsis">${r.name}</div>
       <div class="sub ellipsis">شما ${n(r.my_price)}، ارزان‌ترین: ${n(r.min)} در ${siteName(r.cheapest_site)}</div></div>
     ${gapBadge(r.gap_min_pct)}</div>`;
 }
 function raiseRow(r) {
-  return html`<div class="list-item clickable" data-pid="${r.id}">${img(r.image)}
+  return html`<div class="list-item clickable" tabindex="0" data-pid="${r.id}">${img(r.image)}
     <div class="grow"><div class="title ellipsis">${r.name}</div>
       <div class="sub ellipsis">شما ${n(r.my_price)}، رقیب بعدی ${n(r.min)} (${siteName(r.cheapest_site)})، پیشنهاد: ${n(r.suggested_price)}</div></div>
     <span class="badge ok num">+${short(r.impact)}</span></div>`;
@@ -166,7 +166,7 @@ function changeRow(c) {
   const what = c.kind === "out_of_stock" ? html`<span class="badge">ناموجود شد</span>`
     : c.kind === "back_in_stock" ? html`<span class="badge info">موجود شد</span>`
       : html`<span class="badge ${c.pct < 0 ? "bad" : "ok"} num" title="${c.pct < 0 ? "رقیب ارزان کرد" : "رقیب گران کرد"}">${c.pct < 0 ? "▼" : "▲"} ${pc(c.pct)}</span>`;
-  return html`<div class="list-item clickable" data-pid="${c.product_id}">
+  return html`<div class="list-item clickable" tabindex="0" data-pid="${c.product_id}">
     <div class="grow"><div class="title ellipsis">${c.product_name}</div>
       <div class="sub ellipsis">${siteName(c.site)}${c.seller ? `، ${c.seller}` : ""}، ${n(c.old_price)} ← ${n(c.new_price)}، ${ago(c.ts)}</div></div>
     ${what}</div>`;
@@ -175,16 +175,16 @@ function h2hTable(rows) {
   const r = rows.filter((x) => x.overlap);
   if (!r.length) return pEmpty("هنوز محصول مشترکی پیدا نشده.");
   return html`<table class="t"><thead><tr><th>رقیب</th><th class="n">مشترک</th><th>ارزان‌تر از شما</th><th class="n">اختلاف میانه</th></tr></thead><tbody>
-    ${r.map((x) => html`<tr class="clickable" data-site="${x.site}">
+    ${r.map((x) => html`<tr class="clickable" tabindex="0" data-site="${x.site}">
       <td><b>${x.name}</b></td><td class="n">${n(x.overlap)}</td>
-      <td><div class="row nowrap"><div class="meter" style="flex:1"><span style="width:${x.cheaper_pct || 0}%"></span></div><span class="num small">${n(x.cheaper_pct)}٪</span></div></td>
+      <td><div class="row nowrap"><div class="meter grow"><span style="width:${x.cheaper_pct || 0}%"></span></div><span class="num small">${n(x.cheaper_pct)}٪</span></div></td>
       <td class="n">${x.median_diff_pct == null ? "—" : html`<span class="${x.median_diff_pct < 0 ? "bad-ink" : "ok-ink"} bold">${pc(x.median_diff_pct)}</span>`}</td></tr>`)}
     </tbody></table><p class="small muted mt8">اختلاف میانه = قیمت رقیب نسبت به شما؛ منفی یعنی رقیب ارزان‌تر است.</p>`;
 }
 function brandTable(rows) {
   if (!rows.length) return pEmpty("هنوز داده‌ای نیست.");
   return html`<table class="t"><thead><tr><th>برند</th><th class="n">محصول</th><th class="n">شاخص</th><th class="n">خیلی گران‌تر</th><th class="n">ارزان‌ترین</th></tr></thead><tbody>
-    ${rows.map((b) => html`<tr class="clickable" data-brand="${b.brand}"><td>${b.brand}</td><td class="n">${n(b.count)}</td>
+    ${rows.map((b) => html`<tr class="clickable" tabindex="0" data-brand="${b.brand}"><td>${b.brand}</td><td class="n">${n(b.count)}</td>
       <td class="n">${indexBadge(b.median_index)}</td><td class="n">${b.far_above ? html`<span class="bad-ink bold">${n(b.far_above)}</span>` : "۰"}</td><td class="n">${n(b.cheapest)}</td></tr>`)}
     </tbody></table>`;
 }

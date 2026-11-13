@@ -1,7 +1,7 @@
 // Financial statements: balance sheet, income statement and cash flow — one at a time, as plain accounting tables
 // (labels right, amounts left, negatives in parentheses, a single rule above subtotals, a double rule under totals).
 // The numbers come from the same ledger as every other page (statements.py).
-import { $, api, delegate, fa, html, icon, num, storage } from "/static/js/kit.js";
+import { $, api, delegate, fa, html, icon, loadFailed, num, sequence, storage } from "/static/js/kit.js";
 
 const PERIODS = [
   { key: "month", label: "این ماه" }, { key: "last_month", label: "ماه قبل" }, { key: "3m", label: "سه ماه اخیر" },
@@ -25,24 +25,33 @@ export async function render(view, params, { setTitle }) {
       <div class="chips scroll" id="periods"></div>
       <a class="btn sm soft" id="xlsx" download>${icon("file-spreadsheet", "sm")} اکسل</a>
     </div>
-    <section class="card fs-card" id="body"><div class="skeleton" style="height:360px"></div></section>
+    <section class="card fs-card" id="body"><div class="skeleton h360"></div></section>
   </div>`);
 
   const draw = () => {
     $("#views", view).innerHTML = String(html`${VIEWS.map((v) => html`<button role="tab" aria-selected="${v.key === which}" class="${v.key === which ? "on" : ""}" data-view="${v.key}">${icon(v.ico, "sm")}${v.label}</button>`)}`);
-    $("#periods", view).innerHTML = String(html`${PERIODS.map((p) => html`<button class="chip ${p.key === period ? "on" : ""}" data-p="${p.key}">${p.label}</button>`)}`);
+    $("#periods", view).innerHTML = String(html`${PERIODS.map((p) => html`<button class="chip ${p.key === period ? "on" : ""}" aria-pressed="${p.key === period}" data-p="${p.key}">${p.label}</button>`)}`);
     $("#xlsx", view).href = `/api/erp/statements.xlsx?period=${period}`;
     if (!data) return;
     $("#body", view).innerHTML = String(which === "balance" ? balance(data) : which === "income" ? income(data) : cash(data));
   };
+  const next = sequence();
   const load = async () => {
+    const fresh = next();                       // a slower, older response never draws over a newer one
     data = null;
     draw();
-    $("#body", view).innerHTML = '<div class="skeleton" style="height:360px"></div>';
-    data = await api(`/api/erp/statements?period=${period}`);
+    $("#body", view).innerHTML = '<div class="skeleton h360"></div>';
+    let res;
+    try { res = await api(`/api/erp/statements?period=${period}`, { quiet: true }); } catch (e) {
+      if (fresh()) loadFailed($("#body", view), "صورت‌های مالی بارگذاری نشد.");
+      return;
+    }
+    if (!fresh()) return;
+    data = res;
     draw();
   };
   await load();
+  delegate(view, "click", "[data-retry]", () => load());
   delegate(view, "click", "[data-p]", (e, el) => { period = el.dataset.p; storage("fs-period", period); load(); });
   delegate(view, "click", "[data-view]", (e, el) => { which = el.dataset.view; storage("fs-view", which); draw(); });
 }

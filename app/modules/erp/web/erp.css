@@ -23,7 +23,7 @@
 
 /* search stays in reach while scrolling a long product list */
 /* products scroll under the search: it frosts over them instead of letting their text show through */
-.pos-search { position: sticky; top: 10px; z-index: 6; background: color-mix(in srgb, var(--surface-solid) 86%, transparent);
+.pos-search { position: sticky; top: calc(var(--top-h) + 10px); z-index: 6; background: color-mix(in srgb, var(--surface-solid) 86%, transparent);
   -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); }
 .brand-pick { width: auto; max-width: 168px; height: 48px; flex: none; }
 
@@ -63,7 +63,7 @@
 .pc-qty.bump { animation: bump 220ms var(--ease-out); }
 
 /* ---------------------------------------------------------------- the ticket (cart / purchase invoice) */
-.ticket { position: sticky; top: 18px; display: flex; flex-direction: column; gap: var(--sp-4); max-height: calc(100vh - 36px); max-height: calc(100dvh - 36px); overflow-y: auto; overscroll-behavior: contain; }
+.ticket { position: sticky; top: calc(var(--top-h) + 14px); display: flex; flex-direction: column; gap: var(--sp-4); max-height: calc(100vh - var(--top-h) - 28px); max-height: calc(100dvh - var(--top-h) - 28px); overflow-y: auto; overscroll-behavior: contain; }
 .ticket-head { display: flex; align-items: center; gap: var(--sp-3); }
 .ticket-head h2 { display: flex; align-items: center; gap: var(--sp-2); }
 .ticket-head .spacer { flex: 1; }
@@ -111,7 +111,7 @@ select.tl-input { appearance: none; cursor: pointer; }
 /* ---------------------------------------------------------------- site sync page */
 .sync-orb {
   width: 46px; height: 46px; border-radius: var(--r-full); display: grid; place-items: center; flex: none;
-  background: var(--accent); color: var(--on-accent);
+  background: var(--ok-soft); color: var(--ok);
 }
 .sync-orb.paused { background: var(--warn-soft); color: var(--warn); }
 .sync-orb.bad { background: var(--bad-soft); color: var(--bad); }
@@ -153,6 +153,8 @@ table.fs tr.total td { box-shadow: inset 0 1px 0 var(--line-2), inset 0 -4px 0 v
 /* ---------------------------------------------------------------- responsive */
 @media (max-width: 1180px) {
   .ticket { position: static; max-height: none; overflow: visible; }
+  /* on a phone the total and the submit button stay in reach while the ticket is edited, above the floating bottom bar */
+  .ticket > .btn.block[data-submit] { position: sticky; bottom: calc(var(--clear-bottom-nav) + env(safe-area-inset-bottom)); z-index: 5; box-shadow: var(--shadow-lg); }
 }
 @media (max-width: 900px) {
   .pos-head { margin-bottom: var(--sp-3); }

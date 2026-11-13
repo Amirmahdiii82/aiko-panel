@@ -42,7 +42,7 @@ export async function setupCard(el, { compact = false } = {}) {
     const st = rowState(it, s);
     return html`<div class="list-item">
       <span class="m-ico sm">${icon(it.ico)}</span>
-      <div class="grow" style="min-width:0"><div class="title small">${it.title}</div>
+      <div class="grow min0"><div class="title small">${it.title}</div>
         <div class="sub ellipsis ${st.cls === "bad" ? "bad-ink" : ""}" title="${st.text}">${st.text}</div></div>
       <span class="badge ${st.cls}">${st.cls === "ok" ? icon("check") : ""}${st.label}</span>
       <button class="btn xs ${st.cls === "ok" ? "ghost" : "soft"}" data-setup="${it.key}">${st.cls === "ok" ? "ویرایش" : "تنظیم"}</button>
@@ -91,8 +91,8 @@ const FORMS = {
             <button type="button" class="btn xs ghost" data-copy="${d.redirect_uri}" aria-label="کپی">${icon("copy", "sm")}</button></div></div></div>
           <div class="step"><div class="s-body small">Client ID و Client secret را همین‌جا وارد و «اتصال به گوگل درایو» را بزنید.</div></div>
         </div>
-        <div class="field"><label>Client ID</label><input class="input ltr" name="client_id" value="${d.client_id}" placeholder="…apps.googleusercontent.com"></div>
-        <div class="field"><label>Client secret</label><input class="input ltr" name="client_secret" type="password" placeholder="${d.secret_set ? "ذخیره شده (برای تغییر، جدید را بنویسید)" : "GOCSPX-…"}"></div>
+        <label class="field"><span class="label">Client ID</span><input class="input ltr" name="client_id" value="${d.client_id}" placeholder="…apps.googleusercontent.com"></label>
+        <label class="field"><span class="label">Client secret</span><input class="input ltr" name="client_secret" type="password" placeholder="${d.secret_set ? "ذخیره شده (برای تغییر، جدید را بنویسید)" : "GOCSPX-…"}"></label>
         <button class="btn primary" type="submit">${icon("folder")} اتصال به گوگل درایو</button>
       </form>`);
       $("[data-copy]", el).onclick = (e) => navigator.clipboard?.writeText(e.currentTarget.dataset.copy).then(() => toast("کپی شد"));
@@ -148,9 +148,9 @@ const FORMS = {
     const w = (await api("/api/integrations")).woo;
     el.innerHTML = String(html`<form class="stack s12" autocomplete="off">
       <p class="small muted">یک بار وارد کنید؛ «فروشگاه و حسابداری» و «قیمت رقبا» هر دو از همین اتصال استفاده می‌کنند.</p>
-      <div class="field"><label>آدرس سایت</label><input class="input ltr" name="url" value="${w.url || ""}" placeholder="https://aikocosmetics.ir"></div>
-      <div class="field"><label>Consumer key</label><input class="input ltr" name="key" value="${w.key || ""}" placeholder="ck_…"></div>
-      <div class="field"><label>Consumer secret</label><input class="input ltr" name="secret" type="password" placeholder="${w.secret_set ? "ذخیره شده (برای تغییر، جدید را بنویسید)" : "cs_…"}"></div>
+      <label class="field"><span class="label">آدرس سایت</span><input class="input ltr" name="url" value="${w.url || ""}" placeholder="https://aikocosmetics.ir"></label>
+      <label class="field"><span class="label">Consumer key</span><input class="input ltr" name="key" value="${w.key || ""}" placeholder="ck_…"></label>
+      <label class="field"><span class="label">Consumer secret</span><input class="input ltr" name="secret" type="password" placeholder="${w.secret_set ? "ذخیره شده (برای تغییر، جدید را بنویسید)" : "cs_…"}"></label>
       <label class="check small"><input type="checkbox" name="query_auth" ${w.query_auth ? raw("checked") : ""}> ارسال کلید در آدرس (فقط اگر خطای ۴۰۱ گرفتید)</label>
       <p class="hint">کلید را از: پیشخوان وردپرس ← ووکامرس ← پیکربندی ← پیشرفته ← REST API ← «افزودن کلید» با دسترسی <b>خواندن/نوشتن</b>.</p>
       <button class="btn primary" type="submit">${icon("check")} ذخیره و آزمایش</button>
@@ -173,7 +173,7 @@ const FORMS = {
     el.innerHTML = String(html`<form class="stack s12" autocomplete="off">
       <p class="small muted">تلگرام و OpenRouter از ایران فیلترند؛ هر ارتباطی با آن‌ها (ربات تلگرام، پشتیبان در کانال، استودیو) از این پروکسی می‌رود.
         سایت خودمان، بله و سایت‌های رقبا مستقیم خوانده می‌شوند.</p>
-      <div class="field"><label>آدرس پروکسی</label><input class="input ltr" name="proxy_url" value="${c.proxy_url || ""}" placeholder="http://127.0.0.1:10809"></div>
+      <label class="field"><span class="label">آدرس پروکسی</span><input class="input ltr" name="proxy_url" value="${c.proxy_url || ""}" placeholder="http://127.0.0.1:10809"></label>
       <button class="btn primary" type="submit">${icon("check")} ذخیره و آزمایش</button>
       <div class="inset small" id="presult" hidden></div>
     </form>`);
@@ -198,8 +198,8 @@ const FORMS = {
     const c = await api("/api/integrations");
     el.innerHTML = String(html`<form class="stack s12" autocomplete="off">
       <p class="small muted">فقط برای «استودیو محتوا». کلید روی سرور می‌ماند و دیگر نشان داده نمی‌شود. سقف هزینه ماهانه در تنظیمات استودیو است.</p>
-      <div class="field"><label>کلید API ${c.openrouter.key_set ? html`<span class="badge ok">${icon("check")}ذخیره شده <span class="ltr">${c.openrouter.key_hint}</span></span>` : ""}</label>
-        <input class="input ltr" name="key" placeholder="${c.openrouter.key_set ? "برای تغییر، کلید جدید را بچسبانید" : "sk-or-v1-…"}"></div>
+      <label class="field"><span class="label">کلید API ${c.openrouter.key_set ? html`<span class="badge ok">${icon("check")}ذخیره شده <span class="ltr">${c.openrouter.key_hint}</span></span>` : ""}</span>
+        <input class="input ltr" name="key" placeholder="${c.openrouter.key_set ? "برای تغییر، کلید جدید را بچسبانید" : "sk-or-v1-…"}"></label>
       <div class="row"><button class="btn primary" type="submit">${icon("check")} ذخیره</button>
         ${c.openrouter.key_set ? html`<button class="btn ghost" type="button" data-clear>${icon("trash-2", "sm")} حذف کلید</button>` : ""}</div>
     </form>`);
@@ -223,12 +223,12 @@ const FORMS = {
   async bot(el, { onSaved }) {
     const n = await api("/api/notify");
     el.innerHTML = String(html`<form class="stack s12" autocomplete="off">
-      <div class="field"><label>پیام‌رسان</label><select class="select" name="bot">
+      <label class="field"><span class="label">پیام‌رسان</span><select class="select" name="bot">
         <option value="bale" ${n.bot !== "telegram" ? raw("selected") : ""}>بله (داخلی، بدون پروکسی)</option>
-        <option value="telegram" ${n.bot === "telegram" ? raw("selected") : ""}>تلگرام (از پروکسی)</option></select></div>
-      <div class="field"><label>توکن ربات</label><input class="input ltr" name="token" placeholder="${n.token_set ? "ذخیره شده (برای تغییر، توکن جدید را بچسبانید)" : "123456789:ABC…"}"></div>
-      <div class="field"><label>چه کسانی پیام بگیرند (شناسه چت)</label>
-        <div class="row nowrap"><input class="input ltr" name="chat_ids" value="${n.chat_ids || ""}" style="flex:1"><button class="btn sm soft" type="button" data-find>${icon("search", "sm")} پیدا کن</button></div>
+        <option value="telegram" ${n.bot === "telegram" ? raw("selected") : ""}>تلگرام (از پروکسی)</option></select></label>
+      <label class="field"><span class="label">توکن ربات</span><input class="input ltr" name="token" placeholder="${n.token_set ? "ذخیره شده (برای تغییر، توکن جدید را بچسبانید)" : "123456789:ABC…"}"></label>
+      <div class="field"><label class="label" for="chat_ids">چه کسانی پیام بگیرند (شناسه چت)</label>
+        <div class="row nowrap"><input class="input ltr grow" id="chat_ids" name="chat_ids" value="${n.chat_ids || ""}"><button class="btn sm soft" type="button" data-find>${icon("search", "sm")} پیدا کن</button></div>
         <div class="hint" data-chats>ربات را باز کنید و «/start» بفرستید، بعد «پیدا کن» را بزنید.</div></div>
       <div class="row"><button class="btn primary" type="submit">${icon("check")} ذخیره</button>
         <button class="btn soft" type="button" data-test>${icon("send", "sm")} پیام آزمایشی</button></div>
@@ -257,9 +257,9 @@ const FORMS = {
     const t = await api("/api/backup/channel");
     const name = t.via === "bale" ? "بله" : "تلگرام";
     el.innerHTML = String(html`<form class="stack s12" autocomplete="off">
-      <div class="field"><label>پیام‌رسان</label>
-        <div class="seg" role="group"><button type="button" class="${t.via === "bale" ? "on" : ""}" data-via="bale">بله (پیشنهادی)</button>
-          <button type="button" class="${t.via === "telegram" ? "on" : ""}" data-via="telegram">تلگرام</button></div>
+      <div class="field"><span class="label" id="via-label">پیام‌رسان</span>
+        <div class="seg" role="group" aria-labelledby="via-label"><button type="button" class="${t.via === "bale" ? "on" : ""}" data-via="bale" aria-pressed="${t.via === "bale"}">بله (پیشنهادی)</button>
+          <button type="button" class="${t.via === "telegram" ? "on" : ""}" data-via="telegram" aria-pressed="${t.via === "telegram"}">تلگرام</button></div>
         <div class="hint">از داخل ایران آپلود به سرورهای خارج بسیار کند و قطع‌شونده است؛ بله داخلی است و بدون پروکسی سریع می‌فرستد.</div></div>
       ${t.via === "telegram" && !t.proxy ? html`<div class="callout warn">${icon("triangle-alert")}<div>اول «پروکسی خروجی» را تنظیم کنید؛ بدون آن تلگرام از سرور در دسترس نیست.</div></div>` : ""}
       <div class="steps">
@@ -268,10 +268,10 @@ const FORMS = {
           ربات باید در کانال <b>مدیر</b> باشد و اجازه ارسال پیام داشته باشد.</div></div>
         <div class="step"><div class="s-body small">یک پیام در کانال بفرستید و «پیدا کن» را بزنید تا شناسه کانال پیدا شود.</div></div>
       </div>
-      <div class="field"><label>ربات</label><input class="input ltr" name="token"
-        placeholder="${t.token_set ? "ربات جدا ذخیره شده (برای تغییر، توکن جدید)" : t.uses_notify_token ? "خالی = همان ربات اعلان‌ها" : `توکن ربات ${name}`}"></div>
-      <div class="field"><label>کانال</label>
-        <div class="row nowrap"><input class="input ltr" name="chat_id" value="${t.chat_id || ""}" placeholder="-1001234567890" style="flex:1">
+      <label class="field"><span class="label">ربات</span><input class="input ltr" name="token"
+        placeholder="${t.token_set ? "ربات جدا ذخیره شده (برای تغییر، توکن جدید)" : t.uses_notify_token ? "خالی = همان ربات اعلان‌ها" : `توکن ربات ${name}`}"></label>
+      <div class="field"><label class="label" for="chat_id">کانال</label>
+        <div class="row nowrap"><input class="input ltr grow" id="chat_id" name="chat_id" value="${t.chat_id || ""}" placeholder="-1001234567890">
           <button class="btn sm soft" type="button" data-find>${icon("search", "sm")} پیدا کن</button></div>
         <div class="hint" data-chans></div></div>
       <div class="row">

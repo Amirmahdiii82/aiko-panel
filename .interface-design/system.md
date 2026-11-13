@@ -154,3 +154,10 @@ repeated actions. Hover effects live behind `@media (hover: hover) and (pointer:
   Latin, isolated with `.ltr`.
 - Money: full amounts in tables without unit (column header carries «تومان»); summaries use `compact()` +
   «تومان». See the Phase 1 audit notes for the inconsistencies being fixed.
+
+## Tokens added in lane 4
+
+`--lh-prose`/`--lh-prose-loose` (long Persian reading text), `--tap-sm`/`--tap-min` (coarse-pointer targets),
+`--tap-dot`/`--tap-bar` (price plot), `--sp-3-5`, `--skel-*` (skeleton heights), `--w-select-*` (auto select
+min-widths), `--clear-cart-bar`/`--clear-bottom-nav` (room above floating phone bars), `--fs-figure-min`,
+`--print-*` (print is always ink on white). Rules use these; no raw values.

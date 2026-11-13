@@ -272,7 +272,7 @@ function offerRow(o, my) {
     notes.push(html`<span class="badge warn" title="${o.status === "confirmed" ? "قیمت چند برابر یا کمتر از نصف قیمت شماست (مثلاً نسخه اورجینال وارداتی)؛ در مقایسه شمرده نمی‌شود" : "قیمت خیلی دور از قیمت شماست؛ تا تأیید نکنید شمرده نمی‌شود"}">قیمت مشکوک</span>`);
   const disc = o.regular_price && o.price && o.regular_price > o.price ? Math.round((1 - o.price / o.regular_price) * 100) : 0;
   return html`<div class="offer ${o.status === "rejected" ? "rejected" : ""}">
-    <div style="min-width:0">
+    <div class="min0">
       <div class="offer-title"><a href="${safeUrl(o.url)}" target="_blank" rel="noopener">${o.title} ↗</a></div>
       <div class="offer-meta">
         ${o.seller ? html`<span>فروشنده: ${o.seller}</span>` : ""}
@@ -285,9 +285,9 @@ function offerRow(o, my) {
     <div class="offer-price"><b class="num">${n(o.price)}</b>${disc ? html` <span class="badge">${n(disc)}٪ تخفیف</span>` : ""}
       ${o.unit_price ? html`<div class="small muted">بسته ${n(o.pack)}تایی، هر عدد <b class="num">${n(o.unit_price)}</b></div>` : ""}
       ${my && o.price ? html`<div class="small muted">${unitOf(o) < my ? "ارزان‌تر از شما" : unitOf(o) > my ? "گران‌تر از شما" : "هم‌قیمت"}</div>` : ""}</div>
-    ${canEdit() ? html`<div class="row nowrap" style="gap:6px">
-      <button class="btn sm icon ok-btn ${o.status === "confirmed" ? "on" : ""}" data-oid="${o.id}" data-st="confirmed" title="همین محصول است">${icon("check", "sm")}</button>
-      <button class="btn sm icon no-btn ${o.status === "rejected" ? "on" : ""}" data-oid="${o.id}" data-st="rejected" title="محصول دیگری است">${icon("x", "sm")}</button>
+    ${canEdit() ? html`<div class="row nowrap gap6">
+      <button class="btn sm icon ok-btn ${o.status === "confirmed" ? "on" : ""}" aria-pressed="${o.status === "confirmed"}" data-oid="${o.id}" data-st="confirmed" title="همین محصول است">${icon("check", "sm")}</button>
+      <button class="btn sm icon no-btn ${o.status === "rejected" ? "on" : ""}" aria-pressed="${o.status === "rejected"}" data-oid="${o.id}" data-st="rejected" title="محصول دیگری است">${icon("x", "sm")}</button>
     </div>` : html`<span></span>`}
   </div>${sellersTable(o.extra?.sellers)}`;
 }
@@ -319,7 +319,7 @@ export async function openProduct(id, { onChange } = {}) {
     });
     s.root.querySelector(".sheet-head h2").textContent = p.name;
     s.root.querySelector(".sheet-body").innerHTML = String(html`<div class="stack">
-      <div class="row">${p.image ? img(p.image, "thumb lg") : ""}<div class="grow" style="min-width:0">
+      <div class="row">${p.image ? img(p.image, "thumb lg") : ""}<div class="grow min0">
         <div class="offer-meta">${p.brand ? html`<span class="badge">${p.brand}</span>` : ""}${posBadge(a.position)}
           ${p.permalink ? html`<a href="${safeUrl(p.permalink)}" target="_blank" rel="noopener">مشاهده در سایت شما ↗</a>` : ""}
           ${p.sku ? html`<span class="ltr">SKU: ${p.sku}</span>` : ""}</div></div></div>
@@ -339,11 +339,11 @@ export async function openProduct(id, { onChange } = {}) {
         ${order.length ? order.map((k) => siteGroup(k, bySite[k], a.my_price)) : emptyState("search", "هنوز آگهی مشابهی در رقبا پیدا نشده")}</div>
       ${canEdit() ? html`<section class="card"><div class="card-head"><h3>${icon("sliders-horizontal", "sm")} دقیق‌ترش کنید</h3></div>
         <div class="stack s12">
-          <div class="field"><label>لینک محصول در سایت رقیب را بچسبانید تا دستی وصل شود</label>
-            <div class="row nowrap"><input class="input ltr" id="manualUrl" style="flex:1" placeholder="https://www.digikala.com/product/dkp-…">
+          <div class="field"><label class="label" for="manualUrl">لینک محصول در سایت رقیب را بچسبانید تا دستی وصل شود</label>
+            <div class="row nowrap"><input class="input ltr grow" id="manualUrl" placeholder="https://www.digikala.com/product/dkp-…">
               <button class="btn soft" id="manualBtn">افزودن</button></div></div>
-          <div class="field"><label>عبارت جستجوی اختصاصی در رقبا (خالی = از نام محصول ساخته می‌شود)</label>
-            <div class="row nowrap"><input class="input" id="customQ" style="flex:1" value="${p.search_query || ""}" placeholder="مثلاً: ریمل میبلین لش سنسیشنال">
+          <div class="field"><label class="label" for="customQ">عبارت جستجوی اختصاصی در رقبا (خالی = از نام محصول ساخته می‌شود)</label>
+            <div class="row nowrap"><input class="input grow" id="customQ" value="${p.search_query || ""}" placeholder="مثلاً: ریمل میبلین لش سنسیشنال">
               <button class="btn soft" id="customQBtn">ذخیره</button><button class="btn soft" id="recrawlBtn" title="فقط همین محصول را الان بخوان">${icon("refresh-cw", "sm")} بخوان</button></div></div>
           <label class="check"><span class="switch"><input type="checkbox" id="trackChk" ${p.tracked ? raw("checked") : ""}><span></span></span>این محصول پایش شود</label>
         </div></section>` : ""}

@@ -47,10 +47,10 @@ function card(o) {
   const diff = o.my_price && o.price ? Math.round(((o.price - o.my_price) / o.my_price) * 1000) / 10 : null;
   return html`<section class="card rv-card" id="rv-${o.id}">
     <div class="review-card">
-      <div class="rv-side mine">${img(o.product_image)}<div style="min-width:0"><div class="rv-label">محصول شما</div>
+      <div class="rv-side mine">${img(o.product_image)}<div class="min0"><div class="rv-label">محصول شما</div>
         <div class="rv-title">${o.product_name}</div><div class="rv-price num">${n(o.my_price)} تومان</div></div></div>
       <div class="rv-vs">در برابر</div>
-      <div class="rv-side">${img(o.image)}<div style="min-width:0"><div class="rv-label">${siteName(o.site)}${o.seller ? `، ${o.seller}` : ""}</div>
+      <div class="rv-side">${img(o.image)}<div class="min0"><div class="rv-label">${siteName(o.site)}${o.seller ? `، ${o.seller}` : ""}</div>
         <div class="rv-title"><a href="${safeUrl(o.url)}" target="_blank" rel="noopener">${o.title} ↗</a></div>
         <div class="rv-price num">${n(o.price)} تومان ${diff != null ? html`<span class="small ${diff < 0 ? "ok-ink" : "bad-ink"}">(${pc(diff)})</span>` : ""}</div></div></div>
     </div>

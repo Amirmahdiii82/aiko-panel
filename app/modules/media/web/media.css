@@ -1,7 +1,7 @@
 /* Media studio: composer, model picker, result cards and the shared library. Built on the shared design system (/static/css/ui.css). */
 
 .studio { display: grid; grid-template-columns: minmax(340px, 420px) minmax(0, 1fr); gap: var(--sp-5); align-items: start; }
-.composer { position: sticky; top: 18px; display: flex; flex-direction: column; gap: var(--sp-4); max-height: calc(100vh - 36px); max-height: calc(100dvh - 36px); overflow-y: auto; overscroll-behavior: contain; }
+.composer { position: sticky; top: calc(var(--top-h) + 14px); display: flex; flex-direction: column; gap: var(--sp-4); max-height: calc(100vh - var(--top-h) - 28px); max-height: calc(100dvh - var(--top-h) - 28px); overflow-y: auto; overscroll-behavior: contain; }
 .composer::-webkit-scrollbar { width: 6px; }
 .composer::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: var(--r-full); }
 .composer .seg { width: 100%; }
@@ -56,7 +56,7 @@
 }
 .idea:active { transform: scale(.98); }
 .settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); }
-.settings-grid .field label { font-size: var(--fs-caption); }
+.settings-grid .field .label { font-size: var(--fs-caption); }
 .adv summary { cursor: pointer; font-size: var(--fs-small); font-weight: 500; color: var(--ink-2); padding: var(--sp-1) 0; }
 .adv[open] summary { margin-bottom: var(--sp-3); }
 .gen-foot { display: flex; flex-direction: column; gap: var(--sp-3); position: sticky; bottom: -22px; background: var(--surface-solid); padding-top: var(--sp-3); margin-bottom: calc(var(--sp-1-5) * -1); }

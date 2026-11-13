@@ -1,7 +1,7 @@
 // Shop dashboard. Owners: a period switch (7 / 30 / 90 days, 12 months) and a channel switch, four numbers against
 // the period before (the first one dark), revenue over time next to the period before, the channel split, best
 // sellers, what needs attention and the partners' balance. Sellers: their own sales and the money they hold.
-import { $, api, avatar, compact, delegate, delta, emptyState, fa, html, icon, isOwner, jdate, kpi, moneyKpi, num, on, pct, storage,
+import { $, api, avatar, compact, delegate, delta, emptyState, fa, html, icon, isOwner, jdate, kpi, moneyKpi, num, on, pct, raw, sequence, storage,
   thumb, todoBadge, todoList, toman, trendChart } from "/static/js/kit.js";
 import { openExpenseForm } from "./expenses.js";
 import { openSettlement } from "./money.js";
@@ -14,6 +14,7 @@ export async function render(view, params, { setTitle }) {
   const pick = storage("erp-dash") || {};
   let days = pick.days || 30, channel = pick.channel || "";
   const load = (quiet = false) => api(`/api/erp/dashboard?days=${days}&channel=${channel}`, { quiet });
+  const next = sequence();
   let data = await load();
   const draw = () => {
     view.innerHTML = String(data.seller ? sellerHome(data) : adminHome(data));
@@ -36,14 +37,21 @@ export async function render(view, params, { setTitle }) {
     if (el.dataset.days) days = Number(el.dataset.days);
     if (el.dataset.channel !== undefined) channel = el.dataset.channel;
     storage("erp-dash", { days, channel });
-    data = await load();
-    draw();
+    view.classList.add("loading");                      // the old numbers dim until the new ones arrive
+    const fresh = next();
+    try { const d = await load(); if (!fresh()) return; data = d; draw(); } finally { if (fresh()) view.classList.remove("loading"); }
   });
   let timer;
   const off = on("live:erp", (ev) => {
     if (ev.type === "refresh" || ev.type === "product") {             // every change to a number sends one of these
       clearTimeout(timer);
-      timer = setTimeout(async () => { data = await load(true); draw(); }, 1200);
+      timer = setTimeout(async () => {
+        try {
+          const next = await load(true);
+          // redrawing rebuilds the chart and the switches under the reader's eyes: only when a number really changed
+          if (JSON.stringify(next) !== JSON.stringify(data)) { data = next; draw(); }
+        } catch (e) { /* the next event retries */ }
+      }, 1200);
     }
   });
   return () => { off(); clearTimeout(timer); };
@@ -69,10 +77,10 @@ function adminHome(d) {
   return html`<div class="stack">
     <div class="row">
       <div class="seg" role="group" aria-label="بازه">${Object.entries(d.periods).map(([k, label]) =>
-        html`<button class="${Number(k) === d.days ? "on" : ""}" data-days="${k}">${label.replace(" اخیر", "")}</button>`)}</div>
-      <div class="seg" role="group" aria-label="کانال"><button class="${!d.channel ? "on" : ""}" data-channel="">همه کانال‌ها</button>
+        html`<button class="${Number(k) === d.days ? "on" : ""}" aria-pressed="${Number(k) === d.days}" data-days="${k}">${label.replace(" اخیر", "")}</button>`)}</div>
+      <div class="seg" role="group" aria-label="کانال"><button class="${!d.channel ? "on" : ""}" aria-pressed="${!d.channel}" data-channel="">همه کانال‌ها</button>
         ${Object.entries(d.channel_names).filter(([k]) => MAIN_CHANNELS.includes(k) || d.channels.some((c) => c.channel === k) || k === d.channel).map(([k, label]) =>
-          html`<button class="${k === d.channel ? "on" : ""}" data-channel="${k}">${label.split(" / ")[0]}</button>`)}</div>
+          html`<button class="${k === d.channel ? "on" : ""}" aria-pressed="${k === d.channel}" data-channel="${k}">${label.split(" / ")[0]}</button>`)}</div>
       <span class="spacer"></span>
       <div class="quick">
         <a href="#/erp/sell"><span class="q-ico">${icon("shopping-bag")}</span>ثبت فروش</a>
@@ -95,9 +103,8 @@ function adminHome(d) {
     <div class="grid side">
       <section class="card">
         <div class="card-head"><h2>فروش در طول زمان</h2><span class="spacer"></span>
-          <span class="small muted row nowrap" style="gap:14px"><span class="row nowrap" style="gap:6px"><i style="width:14px;height:2px;background:var(--chart-1);display:inline-block"></i>${d.period_label}</span>
-          <span class="row nowrap" style="gap:6px"><i style="width:14px;height:0;border-top:2px dashed var(--chart-2);display:inline-block"></i>دوره قبل</span></span></div>
-        <div class="row" style="align-items:baseline;gap:10px;margin:-4px 0 6px"><span class="money-big">${compact(m.revenue)}</span><span class="small muted">تومان</span>${delta(m.revenue, pm.revenue)}</div>
+          <span class="small muted row nowrap gap14"><span class="row nowrap gap6"><i style="width:14px;height:2px;background:var(--chart-1);display:inline-block"></i>${d.period_label}</span>
+          <span class="row nowrap gap6"><i style="width:14px;height:0;border-top:2px dashed var(--chart-2);display:inline-block"></i>دوره قبل</span></span></div>
         ${d.trend.current.some((v) => v) || d.trend.previous.some((v) => v)
           ? html`<div class="chart-box"><canvas id="trend-chart" aria-label="نمودار فروش"></canvas></div>`
           : emptyState("chart-line", `در ${d.period_label} فروشی ثبت نشده`, "با اولین فروش، روند اینجا رسم می‌شود.",
@@ -123,7 +130,7 @@ function adminHome(d) {
       </section>
       <section class="card">
         <div class="card-head"><h2>${icon("trophy")} پرفروش‌ها</h2><span class="spacer"></span><a class="btn xs ghost" href="#/erp/reports">گزارش کامل ${icon("chevron-left", "sm")}</a></div>
-        ${d.top_products.length ? html`<div class="list">${d.top_products.map((p) => html`<div class="list-item ${p.product_id ? "clickable" : ""}" data-link="${p.product_id ? `#/erp/products/${p.product_id}` : ""}">
+        ${d.top_products.length ? html`<div class="list">${d.top_products.map((p) => html`<div class="list-item ${p.product_id ? "clickable" : ""}" data-link="${p.product_id ? `#/erp/products/${p.product_id}` : ""}" ${p.product_id ? raw('tabindex="0" role="link"') : ""}>
             ${thumb(p, "sm")}<div class="grow"><div class="title small ellipsis">${p.name}</div><div class="sub">${fa(p.qty)} عدد</div></div>
             <b class="num small">${compact(p.revenue)}</b></div>`)}</div>`
           : emptyState("trophy", `در ${d.period_label} فروشی نیست`)}
@@ -161,7 +168,7 @@ function sellerHome(d) {
     </div>
     <section class="card">
       <div class="card-head"><h2>${icon("receipt")} فروش‌های اخیر شما</h2><span class="spacer"></span><a class="btn xs ghost" href="#/erp/sales">همه</a></div>
-      ${d.sales.length ? html`<div class="list">${d.sales.slice(0, 10).map((s) => html`<div class="list-item clickable" data-link="#/erp/sales/${s.id}">
+      ${d.sales.length ? html`<div class="list">${d.sales.slice(0, 10).map((s) => html`<div class="list-item clickable" tabindex="0" data-link="#/erp/sales/${s.id}">
           <span class="feed-icon">${icon(CHANNEL_ICON[s.channel] || "tag")}</span>
           <span class="grow"><div class="title">${s.customer_name || s.code}</div><div class="sub">${jdate(s.date)}</div></span>
           <b class="num ${s.status === "void" ? "muted" : ""}">${num(s.total)}</b></div>`)}</div>`

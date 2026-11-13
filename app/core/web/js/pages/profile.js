@@ -17,8 +17,8 @@ export async function render(view, params, { setTitle }) {
     <section class="card">
       <div class="card-head"><h2>${icon("lock")} تغییر رمز عبور</h2><p>بعد از تغییر، بقیه دستگاه‌هایی که با حساب شما وارد شده‌اند خارج می‌شوند.</p></div>
       <form class="stack s12" id="pw">
-        <div class="field"><label>رمز فعلی</label><input class="input ltr" type="password" name="current" autocomplete="current-password" required></div>
-        <div class="field"><label>رمز جدید (حداقل ۶ حرف)</label><input class="input ltr" type="password" name="new" autocomplete="new-password" minlength="6" required></div>
+        <label class="field"><span class="label">رمز فعلی</span><input class="input ltr" type="password" name="current" autocomplete="current-password" required></label>
+        <label class="field"><span class="label">رمز جدید (حداقل ۶ حرف)</span><input class="input ltr" type="password" name="new" autocomplete="new-password" minlength="6" required></label>
         <button class="btn primary" type="submit">${icon("check")} تغییر رمز</button>
       </form>
       <div class="divider"></div>

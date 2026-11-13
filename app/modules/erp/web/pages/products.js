@@ -1,6 +1,6 @@
 // Products & stock: list, filters, quick "out of stock", adjustments, product drawer with history and site link.
-import { $, api, compact, confirmBox, delegate, esc, fa, html, icon, jdate, num, on, parseNum, pct, sheet, timeOf, toast } from "/static/js/kit.js";
-import { bindMoney, emptyState, formData, moneyField, selectOptions, setStoreImages, thumb } from "/static/js/kit.js";
+import { $, api, bindMoney, compact, confirmBox, delegate, drawerRoute, emptyState, fa, formData, html, icon, jdate, listToolbar, loadFailed, moneyField, normFa, num, on,
+  parseNum, pct, selectOptions, sequence, setStoreImages, sheet, thumb, timeOf, toast } from "/static/js/kit.js";
 import { erp, isAdmin, refreshMe, stockBadge, WOO_STATE, wooBadge } from "../erp.js";
 
 const FILTERS = [
@@ -14,115 +14,128 @@ const FILTERS = [
 ];
 const MOVE_LABEL = { opening: "موجودی اولیه", purchase: "خرید", sale: "فروش", sale_void: "برگشت فروش", adjust: "اصلاح دستی",
   split: "تفکیک رنگ", purchase_void: "ابطال خرید", site_sync: "تغییر در سایت" };
-const norm = (s) => String(s || "").replace(/ي/g, "ی").replace(/ك/g, "ک").replace(/‌/g, " ").toLowerCase();
+
+// ---------------------------------------------------------------- the list: pure pieces (data in, markup out)
+
+const filterCounts = (products) => {
+  const c = {};
+  FILTERS.forEach((f) => { c[f.key] = f.test ? products.filter((p) => p.active && f.test(p)).length : null; });
+  c.all = products.filter((p) => p.active).length;
+  return c;
+};
+function visibleProducts(products, { filter, q, cat }) {
+  const f = FILTERS.find((x) => x.key === filter) || FILTERS[0];
+  const terms = normFa(q).split(/\s+/).filter(Boolean);
+  return products
+    .filter((p) => filter === "archived" ? !p.active : p.active)
+    .filter((p) => !f.test || f.test(p))
+    .filter((p) => !cat || p.category === cat)
+    .filter((p) => !terms.length || terms.every((t) => normFa(`${p.name} ${p.brand || ""} ${p.sku || ""}`).includes(t)));
+}
+function filterChips(products, filter, admin) {
+  const c = filterCounts(products);
+  return html`${FILTERS.filter((f) => (admin || !f.admin) && (!f.site || erp.me.site?.configured)).map((f) => html`<button type="button" class="chip ${filter === f.key ? "on" : ""}" aria-pressed="${filter === f.key}" data-f="${f.key}">
+    ${f.label}${c[f.key] !== null && c[f.key] !== undefined ? html` <span class="c-count">${fa(c[f.key])}</span>` : ""}</button>`)}`;
+}
+function emptyList(filter, q, admin) {
+  return filter !== "all" || q
+    ? emptyState("search", "محصولی با این فیلتر نیست", "فیلتر یا جستجو را عوض کنید.")
+    : emptyState("package", "هنوز محصولی در انبار نیست", "محصولات را یکی‌یکی اضافه کنید، یا اگر سایت وصل است از «همگام‌سازی» بیاورید.",
+      admin ? html`<button class="btn soft mt8" data-new-empty>${icon("plus")} افزودن اولین محصول</button>` : "");
+}
+function productRow(p, admin, site) {
+  const margin = p.price ? (p.price - p.avg_cost) / p.price : 0;
+  return html`<tr class="clickable" tabindex="0" data-open="${p.id}">
+    <td class="m-full"><div class="prod-cell">${thumb(p)}<div class="min0"><div class="name">${p.name}</div>
+      <div class="meta">${[p.sku, p.brand, p.category].filter(Boolean).join("، ")}</div></div></div></td>
+    <td class="n" data-l="قیمت:">${num(p.price)}</td>
+    ${admin ? html`<td class="n m-hide">${num(p.avg_cost)}</td>
+      <td class="n m-hide"><span class="${margin < 0.15 ? "warn-ink" : ""}">${p.avg_cost ? pct(margin) : "—"}</span></td>` : ""}
+    <td>${stockBadge(p)}</td>
+    ${admin ? html`<td class="n m-hide">${fa(p.sold_30 || 0)}</td>${site ? html`<td>${wooBadge(p)}</td>` : ""}
+      <td class="n m-full nowrap">
+        <button class="btn xs soft" data-adjust="${p.id}">${icon("pencil", "sm")} موجودی</button></td>` : ""}
+  </tr>`;
+}
+function productTable(list, admin) {
+  // no site connected: one note above the table instead of "no site link" on every row
+  const site = admin && erp.me.site?.configured;
+  const totalUnits = list.reduce((s, p) => s + Math.max(0, p.stock), 0);
+  const totalValue = list.reduce((s, p) => s + Math.max(0, p.stock) * (p.avg_cost || 0), 0);
+  return html`
+    <div class="card-head"><h3>${fa(list.length)} محصول</h3><span class="muted small">، ${fa(totalUnits)} عدد${admin ? html`، ارزش خرید ${compact(totalValue)} تومان` : ""}</span>
+      ${admin && !site ? html`<span class="spacer"></span><a class="small muted" href="#/settings/connections">${icon("unlink", "sm")} سایت وصل نیست؛ تنظیم اتصال</a>` : ""}</div>
+    <div class="table-wrap"><table class="t responsive">
+      <thead><tr><th>محصول</th><th class="n">قیمت فروش</th>${admin ? html`<th class="n">قیمت خرید</th><th class="n">سود</th>` : ""}
+        <th>موجودی</th>${admin ? html`<th class="n">فروش ۳۰ روز</th>${site ? html`<th>سایت</th>` : ""}<th></th>` : ""}</tr></thead>
+      <tbody>${list.map((p) => productRow(p, admin, site))}</tbody>
+    </table></div>`;
+}
+
+// ---------------------------------------------------------------- the page: render, load, draw, events
 
 export async function render(view, params, { setTitle, query }) {
   const admin = isAdmin();
   setTitle(admin ? "انبار" : "موجودی محصولات", admin ? "موجودی فقط اینجا عوض می‌شود و سایت همان عدد را می‌گیرد" : "");
   let filter = query.get("f") || "all", q = "", cat = "";
   let products = [];
-  const load = async () => {
-    products = await api(`/api/erp/products${filter === "archived" ? "?include_inactive=true" : ""}`, { quiet: true });
-    setStoreImages(products);
-  };
-  await load();
 
   view.innerHTML = String(html`<div class="stack">
     <div class="card tight">
-      <div class="row">
-        <div class="input-wrap" style="flex:1;min-width:220px">${icon("search")}<input enterkeyhint="search" class="input" id="q" placeholder="جستجو در نام، برند، کد…"></div>
-        <select class="select" id="cat" style="width:auto;min-width:150px"></select>
-        ${admin ? html`<button class="btn primary" id="new">${icon("plus")} محصول جدید</button>` : ""}
-      </div>
-      <div class="chips scroll mt12" id="filters"></div>
+      ${listToolbar({ placeholder: "جستجو در نام، برند، کد…", action: html`<select class="select auto" id="cat" aria-label="دسته‌بندی"></select>
+        ${admin ? html`<button class="btn primary" id="new">${icon("plus")} محصول جدید</button>` : ""}` })}
+      <div class="chips scroll mt12 hidden" id="filters" role="group" aria-label="فیلتر موجودی"></div>
     </div>
-    <section class="card" id="list"></section>
+    <section class="card" id="list"><div class="skeleton h300"></div></section>
   </div>`);
 
-  function counts() {
-    const c = {};
-    FILTERS.forEach((f) => { c[f.key] = f.test ? products.filter((p) => p.active && f.test(p)).length : null; });
-    c.all = products.filter((p) => p.active).length;
-    return c;
-  }
-  function visible() {
-    const f = FILTERS.find((x) => x.key === filter) || FILTERS[0];
-    const terms = norm(q).split(/\s+/).filter(Boolean);
-    return products
-      .filter((p) => filter === "archived" ? !p.active : p.active)
-      .filter((p) => !f.test || f.test(p))
-      .filter((p) => !cat || p.category === cat)
-      .filter((p) => !terms.length || terms.every((t) => norm(`${p.name} ${p.brand || ""} ${p.sku || ""}`).includes(t)));
-  }
+  // a response that is no longer the newest (filter changed again) is dropped; a failed load says so instead of keeping old rows
+  const next = sequence();
+  const load = async () => {
+    const fresh = next();
+    let data;
+    try { data = await api(`/api/erp/products${filter === "archived" ? "?include_inactive=true" : ""}`, { quiet: true }); } catch (e) {
+      if (fresh()) loadFailed($("#list", view));
+      return false;
+    }
+    if (!fresh()) return false;
+    products = data;
+    setStoreImages(products);
+    return true;
+  };
   function drawFilters() {
-    const c = counts();
     $("#filters", view).classList.toggle("hidden", !products.length);
-    $("#filters", view).innerHTML = String(html`${FILTERS.filter((f) => (admin || !f.admin) && (!f.site || erp.me.site?.configured)).map((f) => html`<button class="chip ${filter === f.key ? "on" : ""}" data-f="${f.key}">
-      ${f.label}${c[f.key] !== null && c[f.key] !== undefined ? html` <span class="c-count">${fa(c[f.key])}</span>` : ""}</button>`)}`);
+    $("#filters", view).innerHTML = String(filterChips(products, filter, admin));
     const cats = [...new Set(products.map((p) => p.category).filter(Boolean))].sort();
     $("#cat", view).innerHTML = String(selectOptions(cats.map((c2) => ({ value: c2, label: c2 })), cat, "همه دسته‌ها"));
   }
   function drawList() {
-    const list = visible();
-    const el = $("#list", view);
-    if (!list.length) {
-      el.innerHTML = String(filter !== "all" || q
-        ? emptyState("search", "محصولی با این فیلتر نیست", "فیلتر یا جستجو را عوض کنید.")
-        : emptyState("package", "هنوز محصولی در انبار نیست", "محصولات را یکی‌یکی اضافه کنید، یا اگر سایت وصل است از «همگام‌سازی» بیاورید.",
-          admin ? html`<button class="btn soft mt8" data-new-empty>${icon("plus")} افزودن اولین محصول</button>` : ""));
-      return;
-    }
-    // no site connected: one note above the table instead of "no site link" on every row
-    const site = admin && erp.me.site?.configured;
-    const totalUnits = list.reduce((s, p) => s + Math.max(0, p.stock), 0);
-    const totalValue = list.reduce((s, p) => s + Math.max(0, p.stock) * (p.avg_cost || 0), 0);
-    el.innerHTML = String(html`
-      <div class="card-head"><h3>${fa(list.length)} محصول</h3><span class="muted small">، ${fa(totalUnits)} عدد${admin ? html`، ارزش خرید ${compact(totalValue)} تومان` : ""}</span>
-        ${admin && !site ? html`<span class="spacer"></span><a class="small muted" href="#/settings/connections">${icon("unlink", "sm")} سایت وصل نیست؛ تنظیم اتصال</a>` : ""}</div>
-      <div class="table-wrap"><table class="t responsive">
-        <thead><tr><th>محصول</th><th class="n">قیمت فروش</th>${admin ? html`<th class="n">قیمت خرید</th><th class="n">سود</th>` : ""}
-          <th>موجودی</th>${admin ? html`<th class="n">فروش ۳۰ روز</th>${site ? html`<th>سایت</th>` : ""}<th></th>` : ""}</tr></thead>
-        <tbody>${list.map((p) => {
-          const margin = p.price ? (p.price - p.avg_cost) / p.price : 0;
-          return html`<tr class="clickable" data-open="${p.id}">
-            <td class="m-full"><div class="prod-cell">${thumb(p)}<div style="min-width:0"><div class="name">${p.name}</div>
-              <div class="meta">${[p.sku, p.brand, p.category].filter(Boolean).join("، ")}</div></div></div></td>
-            <td class="n" data-l="قیمت:">${num(p.price)}</td>
-            ${admin ? html`<td class="n m-hide">${num(p.avg_cost)}</td>
-              <td class="n m-hide"><span class="${margin < 0.15 ? "warn-ink" : ""}">${p.avg_cost ? pct(margin) : "—"}</span></td>` : ""}
-            <td>${stockBadge(p)}</td>
-            ${admin ? html`<td class="n m-hide">${fa(p.sold_30 || 0)}</td>${site ? html`<td>${wooBadge(p)}</td>` : ""}
-              <td class="n m-full" style="white-space:nowrap">
-                <button class="btn xs soft" data-adjust="${p.id}">${icon("pencil", "sm")} موجودی</button></td>` : ""}
-          </tr>`;
-        })}</tbody>
-      </table></div>`);
+    const list = visibleProducts(products, { filter, q, cat });
+    $("#list", view).innerHTML = String(list.length ? productTable(list, admin) : emptyList(filter, q, admin));
   }
   const redraw = () => { drawFilters(); drawList(); };
-  redraw();
+  const reload = async () => { if (await load()) redraw(); };
 
   $("#q", view).addEventListener("input", (e) => { q = e.target.value; drawList(); });
   $("#cat", view).addEventListener("change", (e) => { cat = e.target.value; drawList(); });
   delegate(view, "click", "[data-f]", async (e, el) => {
     const prev = filter;
     filter = el.dataset.f;
-    if ((prev === "archived") !== (filter === "archived")) await load();
+    if ((prev === "archived") !== (filter === "archived")) { if (!(await load())) return; }
     redraw();
   });
+  delegate(view, "click", "[data-retry]", reload);
   delegate(view, "click", "[data-adjust]", (e, el) => {
     e.stopPropagation();
-    openAdjust(products.find((x) => x.id === Number(el.dataset.adjust)), async () => { await load(); redraw(); });
+    openAdjust(products.find((x) => x.id === Number(el.dataset.adjust)), reload);
   });
   delegate(view, "click", "[data-open]", (e, el) => { location.hash = `#/erp/products/${el.dataset.open}`; });
   delegate(view, "click", "[data-new-empty]", () => $("#new", view)?.click());
-  $("#new", view)?.addEventListener("click", () => openProductForm(null, async (id) => { await load(); redraw(); location.hash = `#/erp/products/${id}`; }));
+  $("#new", view)?.addEventListener("click", () => openProductForm(null, async (id) => { await reload(); location.hash = `#/erp/products/${id}`; }));
+  await reload();
 
-  let drawer = null;
-  const openFromParams = (p) => {
-    if (drawer) { drawer.close(); drawer = null; }
-    if (p[0]) drawer = openProduct(Number(p[0]), async () => { await load(); redraw(); });
-  };
-  openFromParams(params);
+  const drawer = drawerRoute((p) => (p[0] ? openProduct(Number(p[0]), reload) : null));
+  drawer.onParams(params);
 
   let timer;
   const off = on("live:erp", (ev) => {
@@ -137,10 +150,10 @@ export async function render(view, params, { setTitle, query }) {
     }
     if (ev.type === "refresh" && (ev.scope === "products" || ev.scope === "purchases")) {
       clearTimeout(timer);
-      timer = setTimeout(async () => { await load(); redraw(); }, 600);
+      timer = setTimeout(reload, 600);
     }
   });
-  return { cleanup: () => { off(); drawer && drawer.close(); }, onParams: openFromParams };
+  return { cleanup: () => { clearTimeout(timer); off(); drawer.close(); }, onParams: drawer.onParams };
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -150,15 +163,15 @@ export function openAdjust(p, done) {
     title: `اصلاح موجودی «${p.name}»`,
     body: html`<div class="stack s12">
       <div class="inset row between"><span>موجودی فعلی</span><b class="num" style="font-size:var(--fs-figure-sm)">${fa(p.stock)}</b></div>
-      <div class="field"><label>موجودی درست (شمارش واقعی)</label>
-        <div class="row nowrap"><div class="stepper"><button type="button" data-d="1">${icon("plus", "sm")}</button>
-          <input name="set_to" value="${fa(p.stock)}" inputmode="numeric" style="width:64px;font-size:var(--fs-lead)">
-          <button type="button" data-d="-1">${icon("minus", "sm")}</button></div>
+      <div class="field" role="group" aria-labelledby="adj-label"><span class="label" id="adj-label">موجودی درست (شمارش واقعی)</span>
+        <div class="row nowrap"><div class="stepper"><button type="button" data-d="1" aria-label="یکی بیشتر">${icon("plus", "sm")}</button>
+          <input name="set_to" value="${fa(p.stock)}" inputmode="numeric" aria-labelledby="adj-label" class="w64 lead">
+          <button type="button" data-d="-1" aria-label="یکی کمتر">${icon("minus", "sm")}</button></div>
           <button class="btn sm danger" type="button" data-zero>${icon("ban", "sm")} صفر (ناموجود)</button></div></div>
-      <div class="field"><label>دلیل</label>
+      <div class="field" role="group" aria-labelledby="rsn-label"><span class="label" id="rsn-label">دلیل</span>
         <div class="chips" id="reasons">${["شمارش انبار", "فروش خارج از سیستم", "خراب / تاریخ گذشته", "هدیه / تستر", "پیدا شد"].map((r) =>
           html`<button type="button" class="chip" data-r="${r}">${r}</button>`)}</div>
-        <input class="input mt8" name="reason" placeholder="یا دلیل را بنویسید"></div>
+        <input class="input mt8" name="reason" placeholder="یا دلیل را بنویسید" aria-labelledby="rsn-label"></div>
       ${p.woo_id ? html`<div class="callout">${icon("globe")}<div>این محصول به سایت وصل است؛ موجودی جدید به سایت هم فرستاده می‌شود.</div></div>` : ""}
     </div>`,
     foot: html`<button class="btn primary" id="save">${icon("check")} ثبت</button><button class="btn ghost" data-close>انصراف</button>`,
@@ -167,7 +180,7 @@ export function openAdjust(p, done) {
   delegate(s.root, "click", "[data-d]", (e, b) => { input.value = fa(Math.max(0, Math.round(parseNum(input.value)) + Number(b.dataset.d))); });
   s.root.querySelector("[data-zero]").onclick = () => { input.value = fa(0); };
   delegate(s.root, "click", "[data-r]", (e, b) => {
-    s.root.querySelectorAll("[data-r]").forEach((c) => c.classList.toggle("on", c === b));
+    s.root.querySelectorAll("[data-r]").forEach((c) => { c.classList.toggle("on", c === b); c.setAttribute("aria-pressed", String(c === b)); });
     s.root.querySelector("[name=reason]").value = b.dataset.r;
   });
   s.root.querySelector("#save").onclick = async () => {
@@ -185,17 +198,17 @@ export function openProductForm(p, done) {
     title: p ? "ویرایش محصول" : "محصول جدید",
     size: "wide",
     body: html`<form class="form-grid" id="pf" autocomplete="off">
-      <div class="field full"><label>نام محصول *</label><input class="input" name="name" value="${p?.name || ""}" required></div>
-      <div class="field"><label>برند</label><input class="input" name="brand" value="${p?.brand || ""}" list="brand-list">
-        <datalist id="brand-list">${erp.me.brands.map((b) => html`<option value="${b}">`)}</datalist></div>
-      <div class="field"><label>دسته</label><select class="select" name="category">${selectOptions(cats.map((c) => ({ value: c, label: c })), p?.category, "—")}</select></div>
+      <label class="field full"><span class="label">نام محصول *</span><input class="input" name="name" value="${p?.name || ""}" required></label>
+      <label class="field"><span class="label">برند</span><input class="input" name="brand" value="${p?.brand || ""}" list="brand-list">
+        <datalist id="brand-list">${erp.me.brands.map((b) => html`<option value="${b}">`)}</datalist></label>
+      <label class="field"><span class="label">دسته</span><select class="select" name="category">${selectOptions(cats.map((c) => ({ value: c, label: c })), p?.category, "—")}</select></label>
       ${moneyField({ name: "price", label: "قیمت فروش", value: p?.price || "" })}
       ${p ? moneyField({ name: "avg_cost", label: "میانگین قیمت خرید", value: Math.round(p.avg_cost) || "", hint: "با هر خرید خودکار حساب می‌شود" })
         : moneyField({ name: "avg_cost", label: "قیمت خرید هر عدد", value: "" })}
-      ${p ? "" : html`<div class="field"><label>موجودی اولیه</label><input class="input" name="stock" data-num inputmode="numeric" placeholder="۰"></div>`}
-      <div class="field"><label>هشدار وقتی موجودی به این عدد رسید</label><input class="input" name="low_stock" data-num inputmode="numeric" value="${fa(p?.low_stock ?? erp.me.settings.shop?.low_stock ?? 2)}"></div>
-      <div class="field"><label>کد محصول</label><input class="input ltr" name="sku" value="${p?.sku || ""}" placeholder="خودکار"></div>
-      <div class="field full"><label>یادداشت</label><input class="input" name="notes" value="${p?.notes || ""}"></div>
+      ${p ? "" : html`<label class="field"><span class="label">موجودی اولیه</span><input class="input" name="stock" data-num inputmode="numeric" placeholder="۰"></label>`}
+      <label class="field"><span class="label">هشدار وقتی موجودی به این عدد رسید</span><input class="input" name="low_stock" data-num inputmode="numeric" value="${fa(p?.low_stock ?? erp.me.settings.shop?.low_stock ?? 2)}"></label>
+      <label class="field"><span class="label">کد محصول</span><input class="input ltr" name="sku" value="${p?.sku || ""}" placeholder="خودکار"></label>
+      <label class="field full"><span class="label">یادداشت</span><input class="input" name="notes" value="${p?.notes || ""}"></label>
     </form>`,
     foot: html`<button class="btn primary" id="save">${icon("check")} ذخیره</button><button class="btn ghost" data-close>انصراف</button>
       ${p ? html`<span class="spacer"></span><button class="btn ghost" id="archive">${icon(p.active ? "box" : "rotate-ccw")} ${p.active ? "بایگانی" : "فعال‌سازی دوباره"}</button>` : ""}`,
@@ -225,9 +238,33 @@ export function openProductForm(p, done) {
   });
 }
 
+/** The product drawer's site section: link state, site stock, and the sync actions. Pure: data in, markup out. */
+function siteBlock(p) {
+  if (!p.woo_id) {
+    return html`<div class="callout">${icon("unlink")}<div>به محصول سایت وصل نیست؛ فروش‌های این محصول موجودی سایت را تغییر نمی‌دهد.
+      <a href="#/erp/site" data-close-drawer>وصل کردن از صفحه «اتصال سایت»</a></div></div>`;
+  }
+  const known = p.woo_stock !== null && p.woo_stock !== undefined;
+  const st = WOO_STATE[p.woo_state];
+  return html`<div class="inset stack s8">
+    <div class="row between"><b>${icon("globe", "sm")} سایت</b>${p.woo_url ? html`<a class="btn xs ghost" href="${p.woo_url}" target="_blank" rel="noopener">${icon("external-link", "sm")} صفحه محصول</a>` : ""}</div>
+    <div class="small">${p.woo_name || ""}</div>
+    <div class="row small"><span>موجودی سایت: <b>${known ? fa(p.woo_stock) : p.woo_state === "nocount" ? (p.woo_in_stock ? "موجود (بدون عدد)" : "ناموجود") : "نامعلوم"}</b></span>
+      ${wooBadge(p)}
+      ${p.woo_checked_at ? html`<span class="muted">بررسی ${jdate(p.woo_checked_at.slice(0, 10), { year: false })} ${timeOf(p.woo_checked_at)}</span>` : ""}</div>
+    ${st && p.woo_state !== "ok" && p.woo_state !== "error" ? html`<div class="tiny muted">${st.tip}</div>` : ""}
+    ${p.woo_error ? html`<div class="small bad-ink">${p.woo_error}</div>` : ""}
+    <div class="row">
+      ${p.woo_state === "error" ? html`<button class="btn xs soft" data-a="push">${icon("cloud-upload", "sm")} ارسال دوباره</button>` : ""}
+      ${!p.woo_variation_id ? html`<button class="btn xs ghost" data-a="split">${icon("split", "sm")} تفکیک به رنگ‌ها</button>` : ""}
+      <button class="btn xs ghost" data-a="unlink">${icon("unlink", "sm")} قطع اتصال</button>
+    </div>
+  </div>`;
+}
+
 export function openProduct(id, changed) {
   let off = () => {};
-  const s = sheet({ title: "محصول", side: true, body: '<div class="skeleton" style="height:300px"></div>',
+  const s = sheet({ title: "محصول", side: true, body: '<div class="skeleton h300"></div>',
     onClose: () => { off(); if (location.hash.startsWith(`#/erp/products/${id}`)) history.replaceState(null, "", "#/erp/products"); } });
   const admin = isAdmin();
   const load = async () => {
@@ -235,10 +272,10 @@ export function openProduct(id, changed) {
     s.root.querySelector(".sheet-head h2").textContent = p.name;
     const margin = p.price ? (p.price - p.avg_cost) / p.price : 0;
     s.root.querySelector(".sheet-body").innerHTML = String(html`<div class="stack">
-      <div class="row nowrap">${thumb(p, "lg")}<div style="min-width:0">
+      <div class="row nowrap">${thumb(p, "lg")}<div class="min0">
         <div class="small muted">${[p.sku, p.brand, p.category].filter(Boolean).join("، ")}</div>
         <div class="row mt8">${stockBadge(p)} ${admin ? wooBadge(p) : ""} ${p.active ? "" : html`<span class="badge">بایگانی</span>`}</div></div></div>
-      <div class="grid g3" style="gap:12px">
+      <div class="grid g3 gap12">
         <div class="inset"><div class="small muted">موجودی</div><div class="bold num" style="font-size:var(--fs-figure-sm)">${fa(p.stock)}</div></div>
         <div class="inset"><div class="small muted">قیمت فروش</div><div class="bold num">${num(p.price)}</div></div>
         ${admin ? html`<div class="inset"><div class="small muted">قیمت خرید (میانگین)</div><div class="bold num">${num(p.avg_cost)}</div>
@@ -265,28 +302,6 @@ export function openProduct(id, changed) {
     </div>`);
     s.p = p;
   };
-  function siteBlock(p) {
-    if (!p.woo_id) {
-      return html`<div class="callout">${icon("unlink")}<div>به محصول سایت وصل نیست؛ فروش‌های این محصول موجودی سایت را تغییر نمی‌دهد.
-        <a href="#/erp/site" data-close-drawer>وصل کردن از صفحه «اتصال سایت»</a></div></div>`;
-    }
-    const known = p.woo_stock !== null && p.woo_stock !== undefined;
-    const st = WOO_STATE[p.woo_state];
-    return html`<div class="inset stack s8">
-      <div class="row between"><b>${icon("globe", "sm")} سایت</b>${p.woo_url ? html`<a class="btn xs ghost" href="${p.woo_url}" target="_blank" rel="noopener">${icon("external-link", "sm")} صفحه محصول</a>` : ""}</div>
-      <div class="small">${p.woo_name || ""}</div>
-      <div class="row small"><span>موجودی سایت: <b>${known ? fa(p.woo_stock) : p.woo_state === "nocount" ? (p.woo_in_stock ? "موجود (بدون عدد)" : "ناموجود") : "نامعلوم"}</b></span>
-        ${wooBadge(p)}
-        ${p.woo_checked_at ? html`<span class="muted">بررسی ${jdate(p.woo_checked_at.slice(0, 10), { year: false })} ${timeOf(p.woo_checked_at)}</span>` : ""}</div>
-      ${st && p.woo_state !== "ok" && p.woo_state !== "error" ? html`<div class="tiny muted">${st.tip}</div>` : ""}
-      ${p.woo_error ? html`<div class="small bad-ink">${p.woo_error}</div>` : ""}
-      <div class="row">
-        ${p.woo_state === "error" ? html`<button class="btn xs soft" data-a="push">${icon("cloud-upload", "sm")} ارسال دوباره</button>` : ""}
-        ${!p.woo_variation_id ? html`<button class="btn xs ghost" data-a="split">${icon("split", "sm")} تفکیک به رنگ‌ها</button>` : ""}
-        <button class="btn xs ghost" data-a="unlink">${icon("unlink", "sm")} قطع اتصال</button>
-      </div>
-    </div>`;
-  }
   load();
   const after = async () => { await load(); changed && changed(); };
   delegate(s.root, "click", "[data-close-drawer]", () => s.close());
@@ -324,10 +339,10 @@ async function openSplit(p, done) {
       <div class="callout">${icon("info")}<div>از این به بعد هر رنگ جداگانه شمرده می‌شود و موجودی هر رنگ در سایت جدا تنظیم می‌شود.
         تعداد هر رنگ را از شمارش واقعی وارد کنید. موجودی فعلی: <b>${fa(p.stock)}</b></div></div>
       <div class="list">${variations.map((v) => html`<div class="list-item">${thumb(v, "sm")}
-        <div class="grow"><input class="input sm" data-name="${v.variation_id}" value="${p.name} — ${v.variation_label || ""}"></div>
-        <div class="stepper"><button type="button" data-inc="${v.variation_id}">${icon("plus", "sm")}</button>
-          <input data-qty="${v.variation_id}" value="${fa(typeof v.stock === "number" && v.stock > 0 ? v.stock : 0)}" inputmode="numeric">
-          <button type="button" data-dec="${v.variation_id}">${icon("minus", "sm")}</button></div></div>`)}</div>
+        <div class="grow"><input class="input sm" data-name="${v.variation_id}" aria-label="نام رنگ" value="${p.name} — ${v.variation_label || ""}"></div>
+        <div class="stepper"><button type="button" data-inc="${v.variation_id}" aria-label="یکی بیشتر">${icon("plus", "sm")}</button>
+          <input data-qty="${v.variation_id}" aria-label="تعداد" value="${fa(typeof v.stock === "number" && v.stock > 0 ? v.stock : 0)}" inputmode="numeric">
+          <button type="button" data-dec="${v.variation_id}" aria-label="یکی کمتر">${icon("minus", "sm")}</button></div></div>`)}</div>
       <div class="inset row between"><span>جمع رنگ‌ها</span><b id="sum" class="num"></b></div>
     </div>`,
     foot: html`<button class="btn primary" id="go">${icon("split")} تفکیک کن</button><button class="btn ghost" data-close>انصراف</button>`,
@@ -359,4 +374,3 @@ async function openSplit(p, done) {
     done && done();
   };
 }
-export { esc };

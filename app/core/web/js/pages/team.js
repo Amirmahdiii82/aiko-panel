@@ -13,7 +13,7 @@ export async function render(view, params, { setTitle }) {
       <section class="card">
         <div class="card-head"><h2>${icon("users")} اعضای تیم</h2><span class="spacer"></span>
           <button class="btn sm primary" id="add">${icon("user-plus", "sm")} عضو جدید</button></div>
-        ${users.length ? html`<div class="list">${users.map((u) => html`<div class="list-item clickable" data-user="${u.id}">
+        ${users.length ? html`<div class="list">${users.map((u) => html`<div class="list-item clickable" tabindex="0" data-user="${u.id}">
           ${avatar(u.name)}<div class="grow"><div class="title">${u.name} <span class="muted small ltr">@${u.username}</span>
             ${u.is_admin ? html`<span class="badge primary">${icon("shield")}مدیر کل</span>` : ""}
             ${u.active ? "" : html`<span class="badge">غیرفعال</span>`}</div>
@@ -25,7 +25,7 @@ export async function render(view, params, { setTitle }) {
       </section>
       <section class="card">
         <h3>${icon("info", "sm")} دسترسی‌ها چطور کار می‌کنند؟</h3>
-        <ul class="small mt8" style="line-height:2.1;padding-inline-start:20px">
+        <ul class="small mt8 prose loose prose-list">
           <li><b>مدیر کل</b> (شرکا): همه بخش‌ها، این صفحه، تنظیمات و پشتیبان‌ها.</li>
           ${modules.map((m) => html`<li><b>${m.name}</b>: ${Object.values(m.roles).join(" / ")}</li>`)}
           <li>کسی که به بخشی دسترسی ندارد آن را در منو هم نمی‌بیند و سرور هم درخواستش را رد می‌کند.</li>
@@ -46,23 +46,23 @@ function userForm(u, modules, done) {
     title: u ? `ویرایش ${u.name}` : "عضو جدید",
     body: html`<div class="stack s12" id="uf">
       <div class="form-grid">
-        <div class="field"><label>نام</label><input class="input" name="name" value="${u?.name || ""}" placeholder="مثلاً سارا" required></div>
-        <div class="field"><label>نام کاربری (انگلیسی)</label><input class="input ltr" name="username" value="${u?.username || ""}" ${u ? raw("disabled") : ""} autocomplete="off"></div>
+        <label class="field"><span class="label">نام</span><input class="input" name="name" value="${u?.name || ""}" placeholder="مثلاً سارا" required></label>
+        <label class="field"><span class="label">نام کاربری (انگلیسی)</span><input class="input ltr" name="username" value="${u?.username || ""}" ${u ? raw("disabled") : ""} autocomplete="off"></label>
       </div>
-      <div class="field"><label>${u ? "رمز جدید (خالی = بدون تغییر)" : "رمز عبور (حداقل ۶ حرف)"}</label>
-        <input class="input ltr" name="password" type="text" autocomplete="new-password"></div>
+      <label class="field"><span class="label">${u ? "رمز جدید (خالی = بدون تغییر)" : "رمز عبور (حداقل ۶ حرف)"}</span>
+        <input class="input ltr" name="password" type="text" autocomplete="new-password"></label>
       <label class="check"><span class="switch"><input type="checkbox" name="is_admin" ${u?.is_admin ? raw("checked") : ""} ${self ? raw("disabled") : ""}><span></span></span>
         مدیر کل (شریک) — همه بخش‌ها و تنظیمات</label>
       <div class="inset" id="perm-box">
         <div class="label" style="margin-bottom:10px">دسترسی به هر بخش</div>
         <div class="perm-grid">${modules.map((m) => html`
           <div><div class="bold small">${icon(m.icon, "sm")} ${m.name}</div></div>
-          <select class="select sm" name="grant_${m.id}" style="width:auto;min-width:170px">
+          <select class="select sm auto wide" name="grant_${m.id}" aria-label="دسترسی به ${m.name}">
             <option value="">بدون دسترسی</option>
             ${Object.entries(m.roles).map(([r, label]) => html`<option value="${r}" ${grants[m.id] === r ? raw("selected") : ""}>${label}</option>`)}
           </select>`)}</div>
-        <div class="field mt12 ${grants.erp === "seller" ? "" : "hidden"}" id="commission-field">
-          <label>پورسانت از هر فروش (٪)</label><input class="input sm" name="commission_pct" data-num inputmode="decimal" placeholder="۰"></div>
+        <label class="field mt12 ${grants.erp === "seller" ? "" : "hidden"}" id="commission-field">
+          <span class="label">پورسانت از هر فروش (٪)</span><input class="input sm" name="commission_pct" data-num inputmode="decimal" placeholder="۰"></label>
       </div>
       ${u ? html`<label class="check"><span class="switch"><input type="checkbox" name="active" ${u.active ? raw("checked") : ""} ${self ? raw("disabled") : ""}><span></span></span>فعال (می‌تواند وارد شود)</label>` : ""}
     </div>`,

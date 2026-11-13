@@ -137,6 +137,10 @@ button.kpi:active { transform: scale(.98); }
 .chart-box.sm { height: 190px; }
 .p-empty { padding: var(--sp-6) var(--sp-3); text-align: center; color: var(--muted); font-size: var(--fs-small); }
 
+/* new-product forms: wide rows on desktop, one column on phones (see the 900px block) */
+.np-grid { grid-template-columns: 2fr 1fr 1fr 110px auto; align-items: end; }
+.np-edit { grid-template-columns: 1fr 110px 2fr auto; align-items: end; }
+
 @media (max-width: 1180px) {
   .p-hero { grid-template-columns: minmax(0, 1fr); }
 }
@@ -153,7 +157,7 @@ button.kpi:active { transform: scale(.98); }
   .rv-vs { padding: var(--sp-1-5); }
   .offer, .offer.np { grid-template-columns: minmax(0, 1fr); padding: var(--sp-3) var(--sp-4); }
   .plot-row, .plot-axis { grid-template-columns: 70px minmax(0, 1fr); }
-  #npGrid, #npEdit { grid-template-columns: minmax(0, 1fr) !important; }
+  .np-grid, .np-edit { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* run history: one line of counts per run, the per-site detail on demand */
@@ -163,3 +167,6 @@ button.kpi:active { transform: scale(.98); }
 /* products on phones: one row per product instead of a seven-column table that scrolls sideways */
 .p-mlist .list-item { align-items: flex-start; }
 .p-mlist .list-item > .badge { margin-top: var(--sp-0-5); flex: none; }
+
+/* touch: the position bar and the price dots are far below a finger-sized target (the tooltip itself stays hover-only) */
+@media (pointer: coarse) { .plot-dot { width: var(--tap-dot); height: var(--tap-dot); } .posbar { height: var(--tap-bar); } }

@@ -64,7 +64,16 @@
      with a line-height. Persian needs room: body text never below 1.7. No letter-spacing on Persian text. */
   --fs-micro: 11px; --fs-caption: 12px; --fs-small: 13px; --fs-body: 14.5px; --fs-title: 16px; --fs-lead: 19px;
   --fs-figure-sm: 22px; --fs-h1: 24px; --fs-figure: 28px; --fs-figure-lg: 34px; --fs-display: 48px;
-  --lh-tight: 1.2; --lh-heading: 1.35; --lh-ui: 1.55; --lh-body: 1.75;
+  --lh-tight: 1.2; --lh-heading: 1.35; --lh-ui: 1.55; --lh-body: 1.75; --lh-prose: 2; --lh-prose-loose: 2.1;
+  --fs-figure-min: 18px;
+  /* touch targets (coarse pointers only) and fixed control sizes */
+  --tap-sm: 36px; --tap-min: 40px; --tap-dot: 22px; --tap-bar: 30px; --sp-3-5: 14px;
+  --skel-sm: 120px; --skel-md: 300px; --skel-lg: 360px;
+  --w-select-xs: 140px; --w-select: 150px; --w-select-lg: 170px; --w-select-xl: 190px;
+  --clear-cart-bar: 156px; --clear-bottom-nav: 84px;   /* room kept above the floating bars on phones */
+  /* print: always ink on white, whatever the theme */
+  --print-paper: #fff; --print-ink: #17131A; --print-ink-2: #4A434E; --print-muted: #736B78;
+  --print-line: rgba(23, 19, 26, .14); --print-line-2: rgba(23, 19, 26, .2); --print-bad: #B3261E; --print-ok: #1E7A4C;
 
   /* space: a 4px grid. 2px and 6px only inside small controls (badges, chips, pills). */
   --sp-0-5: 2px; --sp-1: 4px; --sp-1-5: 6px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px;
@@ -274,7 +283,9 @@ svg.i.lg { width: 26px; height: 26px; }
   position: absolute; top: 0; inset-inline-start: 0; height: 100%; z-index: 0; pointer-events: none; opacity: 0;
   background: var(--pill); clip-path: inset(var(--pt, 0) var(--pr) var(--pb, 0) var(--pl) round 999px);
 }
-.has-pill > .on { background: transparent !important; box-shadow: none !important; }
+/* the pill is the selection: no own fill, but a keyboard focus ring must still show on the selected item */
+.has-pill > .on { background: transparent !important; }
+.has-pill > .on:not(:focus-visible) { box-shadow: none !important; }
 .content { min-width: 0; }
 /* pages are switched tens of times a day: the entrance is short and barely moves */
 .page-enter { animation: rise var(--dur-fast) var(--ease-out) both; }
@@ -325,11 +336,6 @@ svg.i.lg { width: 26px; height: 26px; }
 .k-unit::before { content: "\200C"; }
 .kpi .k-foot { font-size: var(--fs-caption); color: var(--muted); margin-top: auto; padding-top: var(--sp-2); display: flex; align-items: center; gap: var(--sp-1-5); flex-wrap: wrap; }
 .kpi .k-link { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); font-size: var(--fs-caption); color: var(--ink-2); font-weight: 500; }
-.kpi .k-icon {
-  position: absolute; inset-inline-end: 14px; top: 14px; width: 34px; height: 34px; border-radius: var(--r-full); display: grid; place-items: center;
-  background: var(--surface-2); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line);
-}
-.kpi .k-icon svg { width: 16px; height: 16px; }
 .kpi.bad .k-value { color: var(--bad); }
 .kpi.hero .k-value { color: var(--accent-ink); }
 /* Signature: the ledger's double rule. A bookkeeper closes a total with two thin lines under it; the panel draws the same
@@ -341,8 +347,6 @@ svg.i.lg { width: 26px; height: 26px; }
 }
 .kpi.hero .k-unit { display: inline-block; }
 .kpi.hero .k-value.zero { text-decoration: none; }   /* nothing to close yet: a rule under «۰» reads as a dash */
-/* figures are type, not icon chips */
-.kpi .k-icon { display: none !important; }
 /* A row of figures is one panel split by hairlines, not a row of equal tiles: the first (hero) cell is the screen's
    answer and is larger; the rest are its supporting numbers. */
 .kpi-strip { display: grid; grid-template-columns: minmax(0, 1.5fr); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
@@ -627,9 +631,6 @@ table.t tfoot td { font-weight: 600; border-top: 1px solid var(--line-2); border
 .toast.success .t-ico { color: var(--ok); }
 .toast.error .t-ico { color: var(--bad); }
 .toast.info .t-ico { color: var(--info); }
-:root[data-theme="dark"] .toast.success .t-ico { color: var(--ok); }
-:root[data-theme="dark"] .toast.error .t-ico { color: var(--bad); }
-:root[data-theme="dark"] .toast.info .t-ico { color: var(--info); }
 .toast .t-msg { flex: 1; min-width: 0; font-size: var(--fs-small); line-height: var(--lh-ui); overflow-wrap: anywhere; }
 .toast .btn { background: var(--surface-3); color: var(--ink); box-shadow: none; }
 
@@ -813,18 +814,6 @@ details.card.fold[open] > summary { margin-bottom: var(--sp-3); }
 
 .m-ico.sm { width: 34px; height: 34px; border-radius: var(--r-full); display: grid; place-items: center; flex: none; background: var(--surface-3); color: var(--ink); }
 .m-ico.sm svg { width: 17px; height: 17px; }
-.module-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); }
-.module-tile {
-  display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3); border-radius: var(--r-lg); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line);
-  text-decoration: none; color: var(--ink); font-weight: 600; font-size: var(--fs-small); line-height: var(--lh-ui); border: 0;
-  transition: transform var(--dur-press) var(--ease-out);
-}
-.module-tile:active { transform: scale(.97); }
-.module-tile.on { background: var(--pill); color: var(--ink); box-shadow: var(--glint), inset 0 0 0 1px var(--line-2); }
-.module-tile .panel-ico { width: 36px; height: 36px; }
-.module-tile.on .panel-ico { background: color-mix(in srgb, var(--on-accent) 14%, transparent); color: var(--on-accent); }
-.panel-ico { width: 40px; height: 40px; border-radius: var(--r-full); display: grid; place-items: center; flex: none; background: var(--surface-3); color: var(--ink); }
-.panel-ico svg { width: 18px; height: 18px; }
 .role-pill { font-size: var(--fs-micro); font-weight: 600; padding: 1px var(--sp-2); border-radius: var(--r-full); background: var(--surface-3); color: var(--ink-2); white-space: nowrap; }
 .perm-grid { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--sp-3) var(--sp-4); align-items: center; }
 .spin { width: 16px; height: 16px; border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; flex: none; }
@@ -845,7 +834,7 @@ details.card.fold[open] > summary { margin-bottom: var(--sp-3); }
 .nav a svg { width: 18px; height: 18px; color: var(--muted); }
 @media (hover: hover) and (pointer: fine) { .nav a:not(.on):hover { background: var(--surface-2); color: var(--ink); } }
 .nav a.on { background: var(--pill); color: var(--ink); }
-.nav a.on svg { color: var(--on-accent); }
+.nav a.on svg { color: var(--ink); }
 
 /* settings: one place for every setting — section list on the start side, the section on the other */
 .settings { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--sp-5); align-items: start; }
@@ -892,9 +881,8 @@ details.card.fold[open] > summary { margin-bottom: var(--sp-3); }
   .kpi-strip > .kpi:first-child, .kpi-strip > .kpi:nth-child(2n):last-child { grid-column: 1 / -1; }
   .kpi-strip > .kpi.hero .k-value { font-size: var(--fs-figure); }
   /* the unit goes under the figure: two columns of "۲۸٫۹ میلیون به قیمت خرید" never fit side by side */
-  .kpi .k-value { font-size: var(--fs-figure-sm); line-height: var(--lh-heading); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpi .k-value { font-size: clamp(var(--fs-figure-min), 5.4vw, var(--fs-figure-sm)); line-height: var(--lh-heading); white-space: normal; overflow-wrap: anywhere; }   /* scales down before it would clip: a cut-off amount is worse than a smaller one */
   .kpi .k-unit { display: block; font-size: var(--fs-caption); margin: var(--sp-0-5) 0 0; white-space: normal; }
-  .kpi .k-icon { display: none; }
   /* one swipeable row of quick actions instead of two wrapped rows */
   .quick { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: calc(var(--sp-4) * -1); padding: var(--sp-0-5) var(--sp-4) var(--sp-1); }
   .quick::-webkit-scrollbar { display: none; }
@@ -963,8 +951,10 @@ details.card.fold[open] > summary { margin-bottom: var(--sp-3); }
 }
 @media (prefers-reduced-transparency: reduce) {
   :root[data-theme] { --surface: var(--surface-solid); }
-  .bottom-nav, .topnav { background: var(--surface-solid) !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
-  .mini-bar { background: var(--bg) !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+  /* .bottom-nav and .mini-bar come later in the file than their phone rules at the same specificity: no !important needed */
+  .bottom-nav { background: var(--surface-solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .mini-bar { background: var(--bg); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .topnav { background: var(--surface-solid) !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }   /* beats .topnav.scrolled */
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .bottom-nav, .topnav.scrolled, .modnav, .dock, .toast { background: var(--surface-solid) !important; }
@@ -987,7 +977,8 @@ details.card.fold[open] > summary { margin-bottom: var(--sp-3); }
   .topnav, .dock, .bottom-nav, .subnav, .page-head .head-tools, .btn { display: none !important; }
   .main { padding: 0; max-width: none; }
   .card, .kpi { box-shadow: none; border: 1px solid #ddd; }
-  body { background: #fff; }
+  body { background: var(--print-paper); color: var(--print-ink); }
+  :root, :root[data-theme] { --ink: var(--print-ink); --ink-2: var(--print-ink-2); --muted: var(--print-muted); --surface: var(--print-paper); --line: var(--print-line); --line-2: var(--print-line-2); --bad: var(--print-bad); --ok: var(--print-ok); }
 }
 /* light ↔ dark: the new theme spreads in a circle from the button that was pressed (app.js sets the centre) */
 ::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
@@ -1007,3 +998,46 @@ details.card.fold[open] > summary { margin-bottom: var(--sp-3); }
   .kpi.hero .k-unit { width: 100%; }
   .kpi.hero .k-value { white-space: normal; overflow: visible; }
 }
+
+/* ---------------------------------------------------------------- utilities (replace one-off inline styles) */
+.grow { flex: 1; min-width: 0; }
+.min0 { min-width: 0; }
+.search-grow { flex: 1; min-width: 220px; }
+.center { text-align: center; }
+.row.center { justify-content: center; }
+.noline { text-decoration: none; }
+.gap6 { gap: var(--sp-1-5); } .gap12 { gap: var(--sp-3); } .gap14 { gap: var(--sp-3-5); }
+.prose { line-height: var(--lh-prose); }
+.prose-list { padding-inline-start: var(--sp-5); }
+.prose.loose { line-height: var(--lh-prose-loose); }
+.skeleton.h120 { height: var(--skel-sm); } .skeleton.h300 { height: var(--skel-md); } .skeleton.h360 { height: var(--skel-lg); }
+.select.auto { width: auto; min-width: var(--w-select); }
+.busy { opacity: .6; pointer-events: none; transition: opacity var(--dur-fast) var(--ease-out); }   /* a list being reloaded */
+
+/* ---------------------------------------------------------------- feedback: invalid fields, load errors, pending views */
+.field.invalid .input, .field.invalid .select, .field.invalid .textarea, .field.invalid .date-btn { box-shadow: inset 0 0 0 1.5px var(--bad); }
+.field .err { font-size: var(--fs-caption); color: var(--bad); }
+.input[aria-invalid="true"], .select[aria-invalid="true"] { box-shadow: inset 0 0 0 1.5px var(--bad); }
+.field.invalid .chips { border-radius: var(--r-sm); box-shadow: 0 0 0 1.5px var(--bad); padding: var(--sp-0-5); }
+#view.loading { opacity: .55; transition: opacity var(--dur-fast) var(--ease-out); }
+
+/* ---------------------------------------------------------------- phone and touch */
+/* the toast must not cover the "continue" bar of the quick-entry page */
+@media (max-width: 900px) {
+  body:has(.cart-bar:not(.hidden)) .toasts { bottom: calc(var(--clear-cart-bar) + env(safe-area-inset-bottom)); }
+}
+/* fingers need 40px: only coarse pointers change, desktop density stays */
+@media (pointer: coarse) {
+  .stepper button { width: var(--tap-min); height: var(--tap-min); }
+  .stepper { gap: var(--sp-1-5); }
+  .btn.xs { height: var(--tap-sm); }
+  .btn.icon.xs { width: var(--tap-sm); }
+  .chip { height: var(--tap-min); }
+  .seg button { height: var(--tap-min); }
+  .dp-grid button { height: var(--tap-min); }
+}
+/* the red fill in every table row is the loudest thing on the page: red text, quiet ground */
+table.t .btn.danger { background: transparent; }
+@media (hover: hover) and (pointer: fine) { table.t .btn.danger:hover { background: var(--bad-soft); } }
+.stepper input.w64 { width: var(--sp-16); font-size: var(--fs-lead); }
+.select.auto.narrow { min-width: var(--w-select-xs); } .select.auto.wide { min-width: var(--w-select-lg); } .select.auto.wider { min-width: var(--w-select-xl); }

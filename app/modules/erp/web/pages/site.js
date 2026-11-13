@@ -1,8 +1,7 @@
 // Website connection. One rule (site/stock.py): the panel keeps stock, the site shows it. This page is built around
 // that: a status card, one list of what is left to do, and — folded away — the linked products, the history import
 // and the log. The site address and keys live in Settings.
-import { api, confirmBox, delegate, fa, html, icon, isOwner, jdate, num, on, timeOf, toast } from "/static/js/kit.js";
-import { thumb } from "/static/js/kit.js";
+import { api, confirmBox, delegate, fa, html, icon, isOwner, jdate, num, on, thumb, timeOf, toast } from "/static/js/kit.js";
 import { wooBadge } from "../erp.js";
 
 const STEPS = { catalog: "خواندن همه محصولات و رنگ‌ها از سایت…", orders: "خواندن همه سفارش‌های سایت…", apply: "ثبت فروش‌ها و هماهنگ کردن با داده‌های اکسل…" };
@@ -14,7 +13,12 @@ export async function render(view, params, { setTitle }) {
   setTitle("همگام‌سازی سایت", "موجودی در پنل نگه داشته می‌شود و سایت همیشه همان عدد را نشان می‌دهد");
   let st = await api("/api/erp/woo");
   let cat = await api("/api/erp/woo/catalog");
-  const draw = () => { view.innerHTML = String(page(st, cat)); };
+  // a live event redraws the whole page: keep the folds the person opened (and closed) as they were
+  const draw = () => {
+    const open = [...view.querySelectorAll("details")].map((d) => d.open);
+    view.innerHTML = String(page(st, cat));
+    view.querySelectorAll("details").forEach((d, i) => { if (open[i] !== undefined) d.open = open[i]; });
+  };
   draw();
   const reload = async () => { st = await api("/api/erp/woo", { quiet: true }); cat = await api("/api/erp/woo/catalog", { quiet: true }); draw(); };
 
@@ -103,7 +107,7 @@ function statusCard(st) {
   return html`<section class="card sync-status">
     <div class="row between" style="align-items:flex-start">
       <div class="sync-head" style="flex:1 1 260px">
-        <span class="sync-orb">${icon("refresh-cw")}</span>
+        <span class="sync-orb ${c.errors ? "bad" : attention ? "paused" : ""}">${icon("refresh-cw")}</span>
         <div>
           <h2>${headline}</h2>
           <p class="small muted mt8">${fa(c.ok || 0)} از ${fa(linked)} محصول وصل‌شده هماهنگ${c.checked_at ? ` — آخرین بررسی ${when(c.checked_at)}` : ""}${s.webhooks_at ? "، سفارش‌ها فوری می‌آیند" : ""}</p>
@@ -157,10 +161,10 @@ function todoCard(st, cat) {
             data-name="${d.product.name}" data-into-name="${d.site_product.name}">ادغام</button></div>`)) : ""}
       ${loose.length ? group("link", "محصولات انبار که به سایت وصل نیستند", "اگر در سایت هستند وصلشان کنید؛ اگر فقط حضوری فروخته می‌شوند کاری لازم نیست.",
         loose.map((x) => html`<div class="list-item" style="flex-wrap:wrap">${thumb(x.product, "sm")}<div class="grow" style="min-width:160px"><div class="title small">${x.product.name}</div></div>
-          <div class="row nowrap" style="flex:1 1 240px;min-width:0"><select class="select sm" data-manual="${x.product.id}" style="flex:1;min-width:0;width:100%">${catalogOptions(cat)}</select>
+          <div class="row nowrap" style="flex:1 1 240px;min-width:0"><select class="select sm grow" data-manual="${x.product.id}" aria-label="محصول پنل برای وصل کردن">${catalogOptions(cat)}</select>
           <button class="btn xs soft" data-act="link" data-pid="${x.product.id}">وصل</button></div></div>`)) : ""}
       ${web.length ? group("receipt", "فروش سایتی که سفارشش در سایت پیدا نشد", "دستی یا از اکسل ثبت شده‌اند؛ اگر تکراری‌اند باطلشان کنید.",
-        web.map((w) => html`<a class="list-item clickable" href="#/erp/sales/${w.id}" style="text-decoration:none">
+        web.map((w) => html`<a class="list-item clickable noline" href="#/erp/sales/${w.id}">
           <div class="grow"><div class="title small">${w.code}</div><div class="sub">${jdate(w.date)}</div></div><b class="num">${num(w.total)}</b></a>`)) : ""}
     </div>
   </section>`;

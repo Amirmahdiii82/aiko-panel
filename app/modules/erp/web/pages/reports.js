@@ -1,7 +1,5 @@
 // Reports: profit & loss for a period, monthly trend, channels, best/worst products, expenses, stock health.
-import { $, api, compact, delegate, fa, html, icon, jdate, num, pct, storage, toman } from "/static/js/kit.js";
-import { barChart, comboChart } from "/static/js/kit.js";
-import { barList, delta, emptyState, moneyKpi, thumb } from "/static/js/kit.js";
+import { $, api, barChart, barList, comboChart, compact, delegate, delta, emptyState, fa, html, icon, jdate, loadFailed, moneyKpi, num, pct, raw, sequence, storage, thumb, toman } from "/static/js/kit.js";
 import { CHANNEL_ICON } from "../erp.js";
 
 const PERIODS = [
@@ -14,13 +12,20 @@ export async function render(view, params, { setTitle }) {
   setTitle("گزارش‌ها", "سود واقعی بعد از بهای کالا و هزینه‌ها");
   let period = storage("report-period") || "30d";
   view.innerHTML = String(html`<div class="stack">
-    <div class="row"><div class="chips scroll" id="periods" style="flex:1"></div>
+    <div class="row"><div class="chips scroll grow" id="periods" role="group" aria-label="بازه زمانی"></div>
       <a class="btn sm soft" href="/api/erp/export.xlsx">${icon("file-spreadsheet", "sm")} خروجی اکسل کامل</a></div>
     <div id="body"></div></div>`);
+  const next = sequence();
   const load = async () => {
-    $("#periods", view).innerHTML = String(html`${PERIODS.map((p) => html`<button class="chip ${p.key === period ? "on" : ""}" data-p="${p.key}">${p.label}</button>`)}`);
-    $("#body", view).innerHTML = '<div class="skeleton" style="height:400px"></div>';
-    const r = await api(`/api/erp/reports?period=${period}`);
+    const fresh = next();                       // a slower, older response never draws over a newer one
+    $("#periods", view).innerHTML = String(html`${PERIODS.map((p) => html`<button type="button" class="chip ${p.key === period ? "on" : ""}" aria-pressed="${p.key === period}" data-p="${p.key}">${p.label}</button>`)}`);
+    $("#body", view).innerHTML = '<div class="skeleton h360"></div>';
+    let r;
+    try { r = await api(`/api/erp/reports?period=${period}`, { quiet: true }); } catch (e) {
+      if (fresh()) loadFailed($("#body", view));
+      return;
+    }
+    if (!fresh()) return;
     $("#body", view).innerHTML = String(body(r));
     const mc = $("#monthly", view);
     if (mc && r.monthly.length) comboChart(mc, r.monthly.map((m) => fa(m.label)), r.monthly.map((m) => m.revenue), r.monthly.map((m) => m.net), r.monthly.map((m) => m.expenses));
@@ -29,6 +34,7 @@ export async function render(view, params, { setTitle }) {
   };
   await load();
   delegate(view, "click", "[data-p]", (e, el) => { period = el.dataset.p; storage("report-period", period); load(); });
+  delegate(view, "click", "[data-retry]", () => load());
   delegate(view, "click", "[data-href]", (e, el) => { if (el.dataset.href) location.hash = el.dataset.href; });
 }
 
@@ -84,7 +90,7 @@ function body(r) {
         <div class="card-head"><h2>${icon("star")} پرسودترین محصولات</h2></div>
         ${r.top_products.length ? html`<div class="table-wrap"><table class="t">
           <thead><tr><th>محصول</th><th class="n">تعداد</th><th class="n">فروش</th><th class="n">سود</th><th class="n">حاشیه</th></tr></thead>
-          <tbody>${r.top_products.map((p) => html`<tr class="${p.product_id ? "clickable" : ""}" data-href="${p.product_id ? `#/erp/products/${p.product_id}` : ""}">
+          <tbody>${r.top_products.map((p) => html`<tr class="${p.product_id ? "clickable" : ""}" data-href="${p.product_id ? `#/erp/products/${p.product_id}` : ""}" ${p.product_id ? raw('tabindex="0"') : ""}>
             <td><div class="prod-cell" style="min-width:180px">${thumb(p, "sm")}<span class="small">${p.name}</span></div></td>
             <td class="n">${fa(p.qty)}</td><td class="n">${compact(p.revenue)}</td><td class="n bold">${compact(p.profit)}</td>
             <td class="n ${p.margin < 0.15 ? "warn-ink" : ""}">${pct(p.margin)}</td></tr>`)}</tbody></table></div>` : emptyState("star", "فروشی نیست")}
@@ -93,14 +99,14 @@ function body(r) {
       </section>
       <section class="card">
         <div class="card-head"><h2>${icon("boxes")} وضعیت انبار</h2><span class="spacer"></span><span class="small muted">همین الان</span></div>
-        <div class="grid g3" style="gap:12px">
+        <div class="grid g3 gap12">
           <div class="inset"><div class="small muted">ارزش خرید</div><div class="bold num">${compact(inv.cost_value)}</div></div>
           <div class="inset"><div class="small muted">ارزش فروش</div><div class="bold num">${compact(inv.retail_value)}</div></div>
           <div class="inset"><div class="small muted">سود بالقوه</div><div class="bold num ok-ink">${compact(inv.potential_profit)}</div></div>
         </div>
         <p class="small muted mt12">${fa(inv.units)} عدد در ${fa(inv.products)} محصول، ${fa(inv.out_count)} ناموجود در انبار، ${fa(inv.low_count)} رو به اتمام</p>
         <h3 class="mt16">${icon("clock", "sm")} بدون فروش در ۴۵ روز اخیر</h3>
-        ${inv.slow.length ? html`<div class="list mt8">${inv.slow.map((p) => html`<a class="list-item clickable" href="#/erp/products/${p.id}" style="text-decoration:none">
+        ${inv.slow.length ? html`<div class="list mt8">${inv.slow.map((p) => html`<a class="list-item clickable noline" href="#/erp/products/${p.id}">
             ${thumb(p, "sm")}<span class="grow small">${p.name}<br><span class="muted tiny">${fa(p.stock)} عدد، آخرین فروش: ${p.last_sale ? jdate(p.last_sale) : "هیچ‌وقت"}</span></span>
             <span class="num small">${compact(p.tied)} خوابیده</span></a>`)}</div>
           <p class="tiny muted mt8">پول این کالاها خوابیده؛ تخفیف یا تبلیغ را در نظر بگیرید.</p>` : html`<p class="small muted mt8">همه کالاها در ۴۵ روز اخیر فروش داشته‌اند 👌</p>`}

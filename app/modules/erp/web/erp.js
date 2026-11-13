@@ -11,23 +11,17 @@ export async function refreshMe() {
 
 /** ERP manager (owner or someone granted the ERP "admin" role); sellers see a reduced app. */
 export const isAdmin = () => erp.me?.user?.role === "admin";
-export const accountName = (id) => (erp.me.accounts.find((a) => a.id === id) || {}).name || "";
-export const channelName = (c) => (erp.me.channels || {})[c] || c;
 export const CHANNEL_ICON = { website: "globe", instagram: "instagram", in_person: "handshake", agent: "users", other: "tag" };
 
-export function partnerColor(id) {
-  const p = erp.me.partners.find((x) => x.id === id);
-  return (p && p.color) || "#796C9D";
-}
 export function accountOptions(selected, { includeEmpty = "", kinds = null } = {}) {
   const accs = erp.me.accounts.filter((a) => a.active && (!kinds || kinds.includes(a.kind)));
   return selectOptions(accs.map((a) => ({ value: a.id, label: a.name })), selected, includeEmpty);
 }
-export function accountChoice(name, selected, { kinds = null } = {}) {
+export function accountChoice(name, selected, { kinds = null, label = "" } = {}) {
   const accs = erp.me.accounts.filter((a) => a.active && (!kinds || kinds.includes(a.kind)));
   return choiceChips(name, accs.map((a) => ({
     value: a.id, label: a.name, icon: a.kind === "partner" ? "credit-card" : a.kind === "agent" ? "user" : "landmark",
-  })), selected);
+  })), selected, { label });
 }
 export function stockBadge(p) {
   // the site sells it without counting: unknown here until someone counts it (site page → شمارش برای سایت)

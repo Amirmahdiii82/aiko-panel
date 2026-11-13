@@ -1,7 +1,6 @@
 // Sales list across all channels, with a detail drawer (edit payment info, void/return).
-import { $, api, compact, confirmBox, debounce, delegate, fa, html, icon, jdate, num, on, sheet, storage, timeOf, toast, toman } from "/static/js/kit.js";
-import { bindDates, dateField, emptyState, formData, selectOptions, thumb } from "/static/js/kit.js";
-import { periodChips, periodRange } from "/static/js/kit.js";
+import { $, api, bindDates, bindListFilters, compact, confirmBox, dateField, delegate, drawerRoute, emptyState, fa, formData, html, icon, jdate, kpi, listLoader, listToolbar, moneyKpi,
+  num, on, periodChips, periodRange, selectOptions, sheet, storage, thumb, timeOf, toast, toman } from "/static/js/kit.js";
 import { accountOptions, bindReceiptBox, CHANNEL_ICON, erp, isAdmin, receiptBox } from "../erp.js";
 
 export async function render(view, params, { setTitle, query }) {
@@ -12,91 +11,89 @@ export async function render(view, params, { setTitle, query }) {
 
   view.innerHTML = String(html`<div class="stack">
     <div class="card tight stack s12">
-      <div class="row">
-        <div class="input-wrap" style="flex:1;min-width:220px">${icon("search")}<input class="input" id="q" placeholder="کد، مشتری، تلفن یا نام محصول…"></div>
-        <a class="btn primary" href="#/erp/sell">${icon("plus")} فروش جدید</a>
-      </div>
+      ${listToolbar({ placeholder: "کد، مشتری، تلفن یا نام محصول…", action: html`<a class="btn primary" href="#/erp/sell">${icon("plus")} فروش جدید</a>` })}
       <div id="periods"></div>
       <div class="row">
-        <div class="chips scroll" id="channels" style="flex:1"></div>
+        <div class="chips scroll grow" id="channels" role="group" aria-label="کانال فروش"></div>
         <label class="check small"><span class="switch"><input type="checkbox" id="unpaid" ${f.unpaid ? "checked" : ""}><span></span></span>فقط پرداخت‌نشده</label>
         <label class="check small"><span class="switch"><input type="checkbox" id="voids"><span></span></span>باطل‌شده‌ها هم</label>
       </div>
     </div>
     <div class="kpi-strip" id="summary"></div>
-    <section class="card" id="list"></section>
+    <section class="card" id="list"><div class="skeleton h120"></div></section>
   </div>`);
 
   const drawFilters = () => {
     $("#periods", view).innerHTML = String(periodChips(f.period));
     const chans = [{ value: "", label: "همه کانال‌ها" }, ...Object.entries(erp.me.channels).map(([value, label]) => ({ value, label }))];
-    $("#channels", view).innerHTML = String(html`${chans.map((c) => html`<button class="chip ${f.channel === c.value ? "on" : ""}" data-ch="${c.value}">
+    $("#channels", view).innerHTML = String(html`${chans.map((c) => html`<button type="button" class="chip ${f.channel === c.value ? "on" : ""}" data-ch="${c.value}" aria-pressed="${f.channel === c.value}">
       ${c.value ? icon(CHANNEL_ICON[c.value], "sm") : ""}${c.label}</button>`)}`);
   };
-  async function load() {
+  const load = listLoader(view, () => {
     const r = periodRange(f.period);
     const qs = new URLSearchParams({ start: r.start, end: r.end, channel: f.channel, q: f.q, unpaid: f.unpaid ? "true" : "false" });
     if (!f.voids) qs.set("status", "done");
-    rows = await api(`/api/erp/sales?${qs}`, { quiet: true });
-    draw();
-  }
+    return api(`/api/erp/sales?${qs}`, { quiet: true });
+  }, (data) => { rows = data; draw(); });
   function draw() {
     const done = rows.filter((r) => r.status === "done");
     const revenue = done.reduce((s, r) => s + r.total, 0);
     const profit = done.reduce((s, r) => s + r.total - (r.cogs || 0), 0);
-    const unpaid = done.filter((r) => !r.paid).reduce((s, r) => s + r.total, 0);
+    const unpaidRows = done.filter((r) => !r.paid);
+    const unpaid = unpaidRows.reduce((s, r) => s + r.total, 0);
     const items = done.reduce((s, r) => s + (r.items_count || 0), 0);
     $("#summary", view).innerHTML = String(html`
-      <div class="kpi hero" title="${toman(revenue)}"><div class="k-label">مبلغ فروش</div><div class="k-value">${compact(revenue)}<span class="k-unit">تومان</span></div>
-        <div class="k-foot">میانگین هر سفارش ${compact(done.length ? revenue / done.length : 0)}</div></div>
-      <div class="kpi"><div class="k-label">تعداد فروش</div><div class="k-value">${fa(done.length)}<span class="k-unit">فروش</span></div><div class="k-foot">${fa(items)} عدد کالا</div></div>
-      ${admin ? html`<div class="kpi ${profit < 0 ? "bad" : ""}" title="${toman(profit)}"><div class="k-label">سود ناخالص</div><div class="k-value">${compact(profit)}<span class="k-unit">تومان</span></div>
-        <div class="k-foot">قبل از هزینه‌های جاری</div></div>` : ""}
-      <div class="kpi ${unpaid ? "bad" : ""}"><div class="k-label">پرداخت‌نشده</div><div class="k-value">${compact(unpaid)}<span class="k-unit">تومان</span></div>
-        <div class="k-foot">${fa(done.filter((r) => !r.paid).length)} فروش</div></div>`);
+      ${moneyKpi({ label: "مبلغ فروش", amount: revenue, hero: true, foot: `میانگین هر سفارش ${compact(done.length ? revenue / done.length : 0)}` })}
+      ${kpi({ label: "تعداد فروش", value: fa(done.length), unit: "فروش", foot: `${fa(items)} عدد کالا` })}
+      ${admin ? moneyKpi({ label: "سود ناخالص", amount: profit, tone: profit < 0 ? "bad" : "", foot: "قبل از هزینه‌های جاری" }) : ""}
+      ${moneyKpi({ label: "پرداخت‌نشده", amount: unpaid, tone: unpaid ? "bad" : "", foot: `${fa(unpaidRows.length)} فروش` })}`);
     const el = $("#list", view);
     if (!rows.length) {
-      el.innerHTML = String(emptyState("receipt", "فروشی در این بازه نیست", "", html`<a class="btn primary mt8" href="#/erp/sell">${icon("plus")} ثبت فروش</a>`));
+      const filtered = f.q || f.channel || f.unpaid;
+      el.innerHTML = String(filtered
+        ? emptyState("search", "فروشی با این فیلترها نیست", "", html`<button type="button" class="btn soft mt8" data-clear>پاک کردن فیلترها</button>`)
+        : emptyState("receipt", "فروشی در این بازه نیست", "", html`<a class="btn primary mt8" href="#/erp/sell">${icon("plus")} ثبت فروش</a>`));
       return;
     }
     el.innerHTML = String(html`<div class="table-wrap"><table class="t responsive">
       <thead><tr><th>تاریخ</th><th>مشتری / کد</th><th>اقلام</th><th>کانال</th>${admin ? html`<th>فروشنده</th>` : ""}<th class="n">مبلغ</th><th>پرداخت</th></tr></thead>
-      <tbody>${rows.map((r) => html`<tr class="clickable ${r.status === "void" ? "void" : ""}" data-open="${r.id}">
+      <tbody>${rows.map((r) => html`<tr class="clickable ${r.status === "void" ? "void" : ""}" tabindex="0" data-open="${r.id}">
         <td class="nowrap">${jdate(r.date, { year: false })}</td>
         <td class="m-full">${r.customer_name ? html`<b>${r.customer_name}</b> ` : ""}<span class="muted small ltr">${r.code}</span></td>
         <td class="m-full small muted" style="max-width:320px"><div class="ellipsis">${fa(r.items_text || "")}</div></td>
         <td><span class="badge">${icon(CHANNEL_ICON[r.channel] || "tag")}${erp.me.channels[r.channel] || r.channel}</span></td>
         ${admin ? html`<td class="small m-hide">${r.seller_name || (r.channel === "website" ? "سایت" : "—")}</td>` : ""}
         <td class="n bold">${num(r.total)}</td>
-        <td>${r.status === "void" ? html`<span class="badge">باطل</span>` : r.paid ? html`<span class="small">${r.account_name || "پرداخت شد"}</span>` : html`<span class="badge warn">${icon("clock")}نسیه</span>`}</td>
+        <td>${r.status === "void" ? html`<span class="badge">باطل</span>` : r.paid ? html`<span class="small">${r.account_name || "پرداخت شد"}</span>` : html`<span class="badge warn">${icon("clock")}پرداخت‌نشده</span>`}</td>
       </tr>`)}</tbody></table></div>`);
   }
   drawFilters();
-  await load();
-
-  $("#q", view).addEventListener("input", debounce((e) => { f.q = e.target.value; load(); }, 300));
-  delegate(view, "click", "[data-period]", (e, el) => { f.period = el.dataset.period; storage("sales-period", f.period); drawFilters(); load(); });
+  const stopSearch = bindListFilters(view, f, load, { onPeriod: (p) => { storage("sales-period", p); drawFilters(); } });
   delegate(view, "click", "[data-ch]", (e, el) => { f.channel = el.dataset.ch; drawFilters(); load(); });
+  delegate(view, "click", "[data-clear]", () => {
+    Object.assign(f, { q: "", channel: "", unpaid: false });
+    $("#q", view).value = "";
+    $("#unpaid", view).checked = false;
+    drawFilters();
+    load();
+  });
   $("#unpaid", view).addEventListener("change", (e) => { f.unpaid = e.target.checked; load(); });
   $("#voids", view).addEventListener("change", (e) => { f.voids = e.target.checked; load(); });
   delegate(view, "click", "[data-open]", (e, el) => { location.hash = `#/erp/sales/${el.dataset.open}`; });
+  await load();
 
-  let drawer = null;
-  const openFromParams = (p) => {
-    if (drawer) { drawer.close(); drawer = null; }
-    if (p[0]) drawer = openSale(Number(p[0]), load);
-  };
-  openFromParams(params);
+  const drawer = drawerRoute((p) => (p[0] ? openSale(Number(p[0]), load) : null));
+  drawer.onParams(params);
   let timer;
   const off = on("live:erp", (ev) => {
     if (ev.type === "refresh" && ev.scope === "sales") { clearTimeout(timer); timer = setTimeout(load, 500); }
   });
-  return { cleanup: () => { off(); drawer && drawer.close(); }, onParams: openFromParams };
+  return { cleanup: () => { stopSearch(); clearTimeout(timer); off(); drawer.close(); }, onParams: drawer.onParams };
 }
 
 export function openSale(id, changed) {
   const admin = isAdmin();
-  const s = sheet({ title: "فروش", side: true, body: '<div class="skeleton" style="height:300px"></div>',
+  const s = sheet({ title: "فروش", side: true, body: '<div class="skeleton h300"></div>',
     onClose: () => { if (location.hash.startsWith(`#/erp/sales/${id}`)) history.replaceState(null, "", "#/erp/sales"); } });
   const load = async () => {
     const { sale, items, drive } = await api(`/api/erp/sales/${id}`);
@@ -107,7 +104,7 @@ export function openSale(id, changed) {
     s.root.querySelector(".sheet-body").innerHTML = String(html`<div class="stack">
       <div class="row">
         <span class="badge">${icon(CHANNEL_ICON[sale.channel] || "tag")}${erp.me.channels[sale.channel]}</span>
-        ${sale.status === "void" ? html`<span class="badge bad">باطل شده</span>` : sale.paid ? html`<span class="badge ok">پرداخت شده</span>` : html`<span class="badge warn">پرداخت نشده</span>`}
+        ${sale.status === "void" ? html`<span class="badge bad">باطل شده</span>` : sale.paid ? html`<span class="badge ok">پرداخت شده</span>` : html`<span class="badge warn">پرداخت‌نشده</span>`}
         ${sale.woo_order_id ? html`<a class="badge info" href="${siteUrl}/wp-admin/post.php?post=${sale.woo_order_id}&action=edit" target="_blank" rel="noopener">${icon("external-link")}سفارش سایت (${sale.woo_status})</a>` : ""}
         ${sale.source === "sheet" ? html`<span class="badge">از اکسل</span>` : ""}
         <span class="spacer"></span><span class="small muted">${jdate(sale.date, { weekday: true })}</span>
@@ -128,14 +125,14 @@ export function openSale(id, changed) {
       </div>
       ${admin ? receiptBox(sale.receipt, drive) : ""}
       ${admin && sale.status === "done" ? html`<form class="form-grid" id="meta">
-          <div class="field"><label>مشتری</label><input class="input" name="customer_name" value="${sale.customer_name || ""}"></div>
-          <div class="field"><label>تلفن</label><input class="input ltr" name="customer_phone" value="${sale.customer_phone || ""}"></div>
+          <label class="field"><span class="label">مشتری</span><input class="input" name="customer_name" value="${sale.customer_name || ""}"></label>
+          <label class="field"><span class="label">تلفن</span><input class="input ltr" name="customer_phone" value="${sale.customer_phone || ""}"></label>
           ${dateField({ name: "date", label: "تاریخ", value: sale.date })}
-          <div class="field"><label>کانال</label><select class="select" name="channel">${selectOptions(Object.entries(erp.me.channels).map(([value, label]) => ({ value, label })), sale.channel)}</select></div>
-          <div class="field"><label>پول به کدام حساب رفت</label><select class="select" name="account_id">${accountOptions(sale.account_id, { includeEmpty: "—" })}</select></div>
-          <div class="field"><label>فروشنده</label><select class="select" name="seller_id">${selectOptions(erp.me.users.map((u) => ({ value: u.id, label: u.name })), sale.seller_id, "—")}</select></div>
+          <label class="field"><span class="label">کانال</span><select class="select" name="channel">${selectOptions(Object.entries(erp.me.channels).map(([value, label]) => ({ value, label })), sale.channel)}</select></label>
+          <label class="field"><span class="label">پول به کدام حساب رفت</span><select class="select" name="account_id">${accountOptions(sale.account_id, { includeEmpty: "—" })}</select></label>
+          <label class="field"><span class="label">فروشنده</span><select class="select" name="seller_id">${selectOptions(erp.me.users.map((u) => ({ value: u.id, label: u.name })), sale.seller_id, "—")}</select></label>
           <label class="check full"><span class="switch"><input type="checkbox" name="paid" ${sale.paid ? "checked" : ""}><span></span></span>پول دریافت شده</label>
-          <div class="field full"><label>یادداشت</label><input class="input" name="note" value="${sale.note || ""}"></div>
+          <label class="field full"><span class="label">یادداشت</span><input class="input" name="note" value="${sale.note || ""}"></label>
         </form>` : html`<div class="list small">
           <div class="list-item"><span class="grow muted">مشتری</span><span>${sale.customer_name || "—"} ${sale.customer_phone ? html`<span class="ltr">${sale.customer_phone}</span>` : ""}</span></div>
           <div class="list-item"><span class="grow muted">فروشنده</span><span>${sale.seller_name || "—"}</span></div>
