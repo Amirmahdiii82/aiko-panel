@@ -61,13 +61,14 @@ def _sales_totals(con, start: str, end: str, channel: str = "") -> dict:
                            WHERE s.status = 'done' AND s.date BETWEEN ? AND ?{s_only}""",
                         (start, end, *extra)).fetchone()[0]
     expenses = 0 if channel else con.execute("""SELECT IFNULL(SUM(amount), 0) FROM expenses
-                              WHERE is_inventory = 0 AND date BETWEEN ? AND ?""", (start, end)).fetchone()[0]
+                              WHERE is_inventory = 0 AND date BETWEEN ? AND ?""", (start, end)).fetchone()[0] \
+        + ledger.shrinkage(con, start, end)               # written-off stock is an expense, as in the income statement
     revenue, cogs = int(r["revenue"]), float(r["cogs"])
     gross = revenue - cogs
     return {
         "orders": r["orders"], "items": int(items), "revenue": revenue, "cogs": int(round(cogs)),
         "gross": int(round(gross)), "margin": (gross / revenue) if revenue else 0,
-        "expenses": int(expenses), "net": int(round(gross - expenses)),
+        "expenses": int(round(expenses)), "net": int(round(gross - expenses)),
         "discount": int(r["discount"]), "shipping": int(r["shipping"]), "unpaid": int(r["unpaid"]),
         "avg_order": int(revenue / r["orders"]) if r["orders"] else 0,
     }
@@ -91,12 +92,16 @@ def monthly_series(con, start: str, end: str, max_months: int = 12, channel: str
                          (start, end)):
         m = months.setdefault(jalali.jalali_month_key(r["date"]), {"revenue": 0, "cogs": 0.0, "expenses": 0})
         m["expenses"] += r["amount"]
+    for r in con.execute("""SELECT date, -qty * unit_cost AS amount FROM stock_moves
+                            WHERE kind = 'adjust' AND qty < 0 AND date BETWEEN ? AND ?""", (start, end)):
+        m = months.setdefault(jalali.jalali_month_key(r["date"]), {"revenue": 0, "cogs": 0.0, "expenses": 0})
+        m["expenses"] += r["amount"]
     out = []
     for key in sorted(months)[-max_months:]:
         m = months[key]
         gross = m["revenue"] - m["cogs"]
         out.append({"key": key, "label": jalali.month_label(key), "revenue": m["revenue"], "gross": int(round(gross)),
-                    "expenses": m["expenses"], "net": int(round(gross - m["expenses"]))})
+                    "expenses": int(round(m["expenses"])), "net": int(round(gross - m["expenses"]))})
     return out
 
 
@@ -115,19 +120,28 @@ def daily_series(con, start: str, end: str, channel: str = "") -> list[dict]:
     return out
 
 
+# The part of a sale's discount that is not on its lines (the form and the bot only give a sale-level discount),
+# spread over the lines pro rata to what each line still costs the customer: the lines then add up to the sale.
+EXTRA_DISCOUNT = """IFNULL((s.discount - (SELECT IFNULL(SUM(d.discount), 0) FROM sale_items d WHERE d.sale_id = s.id))
+            * (i.line_total - i.discount) / NULLIF((SELECT SUM(d.line_total - d.discount) FROM sale_items d
+                                                    WHERE d.sale_id = s.id), 0), 0)"""
+
+
 def product_sales(con, start: str, end: str, channel: str = "", *, order: str = "profit DESC",
                   limit: int | None = None) -> list[dict]:
     """What each product sold in a date range: units, revenue after discounts, profit and margin."""
     only, extra = _chan(channel, "s.channel")
     rows = db.rows(con.execute(
         f"""SELECT i.product_id, IFNULL(p.name, i.name) AS name, p.image, SUM(i.qty) AS qty,
-                   SUM(i.line_total - i.discount) AS revenue, SUM(i.line_total - i.discount - i.qty * i.unit_cost) AS profit
+                   SUM(i.line_total - i.discount - {EXTRA_DISCOUNT}) AS revenue,
+                   SUM(i.line_total - i.discount - {EXTRA_DISCOUNT} - i.qty * i.unit_cost) AS profit
             FROM sale_items i JOIN sales s ON s.id = i.sale_id LEFT JOIN products p ON p.id = i.product_id
             WHERE s.status = 'done' AND s.date BETWEEN ? AND ?{only}
             GROUP BY IFNULL(i.product_id, i.name) ORDER BY {order}{f" LIMIT {int(limit)}" if limit else ""}""",
         (start, end, *extra)))
     for p in rows:
         p["profit"] = int(round(p["profit"] or 0))
+        p["revenue"] = int(round(p["revenue"] or 0))
         p["margin"] = (p["profit"] / p["revenue"]) if p["revenue"] else 0
     return rows
 
@@ -158,6 +172,9 @@ def report(con, start: str, end: str, label: str = "") -> dict:
     expense_cats = db.rows(con.execute(
         """SELECT category, SUM(amount) AS amount, COUNT(*) AS n FROM expenses
            WHERE is_inventory = 0 AND date BETWEEN ? AND ? GROUP BY category ORDER BY amount DESC""", (start, end)))
+    if loss := ledger.shrinkage(con, start, end):
+        expense_cats.append({"category": "کسری و ضایعات انبار", "amount": int(round(loss)), "n": 0})
+        expense_cats.sort(key=lambda c: -c["amount"])
 
     # a purchase without an account (the sheet's) was paid by a "stock" expense, already in inventory_spend
     purchases = con.execute("""SELECT IFNULL(SUM(total), 0) FROM purchases

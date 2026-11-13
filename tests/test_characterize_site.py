@@ -183,7 +183,7 @@ def test_hand_count_sets_stock_and_cost_and_reports_it(owner, tmp_path, monkeypa
                       "merged": [], "retired": []}
     assert _stock(up) == {"stock": 12, "avg_cost": 150_000.0, "woo_state": "pending"}
     assert _stock(same)["stock"] == 3 and _stock(same)["avg_cost"] == 50_000.0
-    assert _kinds(up) == [("opening", 10), ("adjust", 2)]
+    assert _kinds(up) == [("opening", 10), ("adjust", 2), ("revalue", 0)]      # BUG-01: the counted cost is a valued move
     with db.read() as con:
         assert db.get_setting("stock_counts_applied", [], con) == ["شمارش آزمایشی"]
         assert con.execute("SELECT woo_counted FROM products WHERE id = ?", (up,)).fetchone()[0] == 1

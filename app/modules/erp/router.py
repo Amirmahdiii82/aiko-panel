@@ -145,9 +145,11 @@ def product_detail(product_id: int, user=User):
                FROM stock_moves m LEFT JOIN users u ON u.id = m.user_id
                WHERE m.product_id = ? ORDER BY m.id DESC LIMIT 150""", (product_id,)))
         stats = db.one(con.execute(
-            """SELECT IFNULL(SUM(i.qty), 0) AS qty, IFNULL(SUM(i.line_total), 0) AS revenue,
-                      IFNULL(SUM(i.line_total - i.discount - i.qty * i.unit_cost), 0) AS profit, MAX(s.date) AS last_sale
-               FROM sale_items i JOIN sales s ON s.id = i.sale_id WHERE i.product_id = ? AND s.status = 'done'""",
+            f"""SELECT IFNULL(SUM(i.qty), 0) AS qty,
+                       CAST(ROUND(IFNULL(SUM(i.line_total - i.discount - {reports.EXTRA_DISCOUNT}), 0)) AS INTEGER) AS revenue,
+                       CAST(ROUND(IFNULL(SUM(i.line_total - i.discount - {reports.EXTRA_DISCOUNT} - i.qty * i.unit_cost), 0))
+                            AS INTEGER) AS profit, MAX(s.date) AS last_sale
+                FROM sale_items i JOIN sales s ON s.id = i.sale_id WHERE i.product_id = ? AND s.status = 'done'""",
             (product_id,)))
     if user["role"] != "admin":
         return {"product": {k: p[k] for k in SELLER_PRODUCT_FIELDS}, "moves": [], "stats": None}

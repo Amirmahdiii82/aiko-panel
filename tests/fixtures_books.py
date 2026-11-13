@@ -58,7 +58,8 @@ def build_books() -> dict:
                                    "amount": 500_000, "kind": "settlement"}, None)
         ledger.save_capital(con, {"date": "2026-10-20", "partner_id": partners[1], "kind": "out", "amount": 300_000,
                                   "account_id": bank}, OWNER)
-        ledger.adjust_stock(con, b, delta=-1, reason="شکسته", user={"id": None, "name": "امیر"})    # a write-off
+        ledger.adjust_stock(con, b, delta=-1, reason="شکسته", user={"id": None, "name": "امیر"},
+                       date="2026-10-11")                                                          # a write-off
         ledger.create_purchase(con, {"date": "2026-09-20", "account_id": bank, "items": [
             {"product_id": a, "qty": 4, "unit_cost": 250_000}]}, None, quiet=True)                  # back-dated
     return ids

@@ -89,8 +89,8 @@ def test_voiding_a_purchase_resets_a_hand_set_cost_to_the_move_history(owner):
     assert _row("SELECT avg_cost FROM products WHERE id = ?", a)["avg_cost"] == 110_000.0
     with db.tx() as con:
         ledger.void_purchase(con, pur, {"id": None, "name": "x"})
-    # BUG-01: pinned current (wrong) value (avg_cost should be back to the hand-set 120_000)
-    assert _row("SELECT stock, avg_cost FROM products WHERE id = ?", a) == {"stock": 5, "avg_cost": 0.0}
+    # BUG-01: the hand-set cost is a valued move, so the rebuild keeps it
+    assert _row("SELECT stock, avg_cost FROM products WHERE id = ?", a) == {"stock": 5, "avg_cost": 120_000.0}
 
 
 # ---------------------------------------------------------------- statements and reports on a fixed book
@@ -109,8 +109,9 @@ def test_the_books_fixture_leaves_these_products(snap):
 def test_income_statement(snap):
     income = [("فروش کالا", 2740000), ("تخفیف‌ها", -60000), ("هزینه ارسال دریافتی از مشتری", 30000),
               ("درآمد خالص", 2710000), ("بهای تمام‌شده کالای فروش‌رفته", -1725714), ("سود ناخالص", 984286),
-              ("تبلیغات", -100000), ("بسته‌بندی", -40000), ("جمع هزینه‌ها", -140000), ("سود (زیان) خالص", 844286)]
-    # BUG-02: pinned current (wrong) value (the written-off gloss, 1 x 308_571, is in no expense line; profit should be 535_715)
+              ("تبلیغات", -100000), ("بسته‌بندی", -40000),
+              ("کسری و ضایعات انبار", -308571),          # BUG-02: the written-off gloss (1 x 308_571.43), was in no expense line
+              ("جمع هزینه‌ها", -448571), ("سود (زیان) خالص", 535714)]    # BUG-02: was 844_286
     assert snap["income_october"] == income
     assert snap["income_all_time"] == income
     assert snap["income_missing_cost"] == {"lines": 0, "revenue": 0, "products": 0, "stock_products": 0}
@@ -122,23 +123,21 @@ def test_balance_sheet_today(snap):
         ("طلب از مشتری‌ها (نسیه)", 300000), ("موجودی کالا", 2965714), ("جمع دارایی‌ها", 12835714)]
     assert snap["balance_now_liab_equity"] == [
         ("بدهی ثبت‌شده‌ای نیست", 0), ("جمع بدهی‌ها", 0), ("آورده خالص امیر", 9500000), ("آورده خالص تینا", 2800000),
-        ("سود (زیان) انباشته", 844286),
-        # BUG-02: pinned current (wrong) value (the write-off hides in this balancing line instead of in profit)
-        ("موجودی اولیه و اصلاحات انبار", -308572),
+        ("سود (زیان) انباشته", 535714),                 # BUG-02: was 844_286 and a -308_572 balancing line hid the write-off
         ("جمع حقوق صاحبان سرمایه", 12835714), ("جمع بدهی‌ها و حقوق صاحبان سرمایه", 12835714)]
 
 
-def test_balance_sheet_of_a_past_date_has_no_stock(snap):
-    # BUG-07: pinned current (wrong) value (stock is dated by entry time = today, so nothing was in stock on 15 Oct;
-    # should be the 2_000_000-ish stock bought on 2 Oct, and the balancing line should be near 0)
+def test_balance_sheet_of_a_past_date_has_the_stock_of_that_day(snap):
+    # BUG-07: stock by document date at the cost it had then (was 0, with a -3_274_286 balancing line). What is left in
+    # the balancing line is the back-dated purchase: the earlier sales were costed before it was entered.
     assert snap["balance_2026_10_15_assets"] == [
         ("حساب درگاه سایت", 0), ("حساب بانکی فروشگاه", 9080000), ("صندوق نقدی", 790000),
-        ("طلب از مشتری‌ها (نسیه)", 300000), ("موجودی کالا", 0), ("جمع دارایی‌ها", 10170000)]
+        ("طلب از مشتری‌ها (نسیه)", 300000), ("موجودی کالا", 2902449), ("جمع دارایی‌ها", 13072449)]
     assert snap["balance_2026_10_15_liab_equity"] == [
         ("بدهی ثبت‌شده‌ای نیست", 0), ("جمع بدهی‌ها", 0), ("آورده خالص امیر", 9500000), ("آورده خالص تینا", 3100000),
-        ("سود (زیان) انباشته", 844286),
-        ("موجودی اولیه و اصلاحات انبار", -3274286),         # BUG-07: pinned current (wrong) value
-        ("جمع حقوق صاحبان سرمایه", 10170000), ("جمع بدهی‌ها و حقوق صاحبان سرمایه", 10170000)]
+        ("سود (زیان) انباشته", 535714),
+        ("موجودی اولیه و اصلاحات انبار", -63265),
+        ("جمع حقوق صاحبان سرمایه", 13072449), ("جمع بدهی‌ها و حقوق صاحبان سرمایه", 13072449)]
 
 
 def test_cash_flow(snap):
@@ -158,23 +157,23 @@ def test_report_totals_channels_sellers_and_inventory(snap):
     zero = dict.fromkeys(["orders", "items", "revenue", "cogs", "gross", "margin", "expenses", "net", "discount",
                           "shipping", "unpaid", "avg_order"], 0)
     assert snap["report_totals"] == {"orders": 4, "items": 11, "revenue": 2710000, "cogs": 1725714, "gross": 984286,
-                                     "margin": 0.363205, "expenses": 140000, "net": 844286, "discount": 60000,
+                                     "margin": 0.363205, "expenses": 448571, "net": 535714, "discount": 60000,
                                      "shipping": 30000, "unpaid": 300000, "avg_order": 677500}
     assert snap["report_previous"] == zero
     assert snap["report_channels"] == [("website", 1, 980000, 362857), ("in_person", 1, 900000, 282857),
                                        ("agent", 1, 530000, 244286), ("instagram", 1, 300000, 94286)]
     assert snap["report_sellers"] == [("ثبت نشده", 3, 1730000, 0), ("سایت", 1, 980000, 0)]
-    assert snap["report_expense_categories"] == [("تبلیغات", 100000, 1), ("بسته‌بندی", 40000, 1)]
+    assert snap["report_expense_categories"] == [("کسری و ضایعات انبار", 308571, 0), ("تبلیغات", 100000, 1),
+                                                   ("بسته‌بندی", 40000, 1)]
     assert snap["report_stock_spend"] == 4000000
-    assert snap["report_monthly"] == [("1405-07", 2710000, 984286, 140000, 844286)]
+    assert snap["report_monthly"] == [("1405-07", 2710000, 984286, 448571, 535714)]
     assert snap["report_inventory"] == {"cost_value": 2965714, "retail_value": 4660000, "potential_profit": 1694286,
                                         "units": 27, "out_count": 0, "low_count": 1, "products": 3}
     assert snap["report_missing_cost"] == {"lines": 0, "revenue": 0, "products": 0, "stock_products": 0}
 
 
 def test_product_sales(snap):
-    # BUG-09: pinned current (wrong) value (the website sale had a 50_000 sale-level discount: gloss revenue should be
-    # 950_000 and profit 332_857; the per-product report only knows line discounts)
-    assert snap["product_sales"] == [("رژ لب", 5, 1500000, 471429, 0.314286), ("لیپ گلاس", 2, 1000000, 382857, 0.382857),
+    # BUG-09: the website sale's 50_000 sale-level discount now reaches the gloss (was revenue 1_000_000, profit 382_857)
+    assert snap["product_sales"] == [("رژ لب", 5, 1500000, 471429, 0.314286), ("لیپ گلاس", 2, 950000, 332857, 0.350376),
                                      ("براش", 4, 230000, 150000, 0.652174)]
-    assert snap["product_sales_website_only"] == [("لیپ گلاس", 2, 1000000, 382857)]
+    assert snap["product_sales_website_only"] == [("لیپ گلاس", 2, 950000, 332857)]

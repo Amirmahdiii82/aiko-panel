@@ -15,6 +15,7 @@ stock, products created from the site) minus stock written off.
 Every statement is a list of rows {label, amount, kind: section | line | subtotal | total, indent, hint}.
 """
 import io
+from itertools import groupby
 
 from ...core import jalali
 from . import db, ledger
@@ -32,20 +33,27 @@ def _profit_to(con, until: str) -> float:
                        WHERE status = 'done' AND date <= ?""", (until,)).fetchone()
     expenses = con.execute("SELECT IFNULL(SUM(amount), 0) FROM expenses WHERE is_inventory = 0 AND date <= ?",
                            (until,)).fetchone()[0]
-    return r[0] - r[1] - expenses
+    return r[0] - r[1] - expenses - ledger.shrinkage(con, end=until)
 
 
 def _stock_value(con, until: str) -> tuple[int, int]:
-    """(units, value at the current average cost) on that date."""
+    """(units, value) on that date. Today: the products' average cost. Earlier: each product's moves up to the
+    document date replayed in date order, at the cost they had then."""
     if until >= db.today():
         r = con.execute("""SELECT IFNULL(SUM(MAX(stock, 0)), 0), IFNULL(SUM(MAX(stock, 0) * avg_cost), 0)
                            FROM products""").fetchone()
         return int(r[0]), int(round(r[1]))
-    r = con.execute("""SELECT IFNULL(SUM(MAX(q, 0)), 0), IFNULL(SUM(MAX(q, 0) * avg_cost), 0) FROM (
-                         SELECT p.avg_cost, IFNULL(SUM(m.qty), 0) AS q FROM products p
-                         LEFT JOIN stock_moves m ON m.product_id = p.id AND substr(m.created_at, 1, 10) <= ?
-                         GROUP BY p.id)""", (until,)).fetchone()
-    return int(r[0]), int(round(r[1]))
+    units, value = 0, 0.0
+    current = {r[0]: r[1] for r in con.execute("SELECT id, avg_cost FROM products")}
+    moves = con.execute("""SELECT product_id, qty, unit_cost, kind FROM stock_moves WHERE date <= ?
+                           ORDER BY product_id, date, id""", (until,))
+    for pid, group in groupby(moves, key=lambda m: m[0]):
+        stock, avg = ledger.replay((m[1], m[2], m[3]) for m in group)
+        if avg <= 0 < stock:                                # unknown cost then: the best known cost, as in BUG-08
+            avg = current[pid]
+        units += max(stock, 0)
+        value += max(stock, 0) * avg
+    return units, int(round(value))
 
 
 def balance_sheet(con, as_of: str) -> dict:
@@ -123,8 +131,13 @@ def income_statement(con, start: str, end: str) -> dict:
              _row("سود ناخالص", net_sales - cogs, "subtotal",
                   hint=f"حاشیه {ledger.fa(round((net_sales - cogs) / net_sales * 100, 1)) if net_sales else '۰'}٪"),
              _row("هزینه‌های جاری", kind="section")]
-    rows += [_row(e["category"], -e["amount"], indent=1) for e in expenses] or [_row("هزینه‌ای ثبت نشده", 0, indent=1)]
-    total_exp = sum(e["amount"] for e in expenses)
+    rows += [_row(e["category"], -e["amount"], indent=1) for e in expenses]
+    loss = ledger.shrinkage(con, start, end)
+    if loss:
+        rows.append(_row("کسری و ضایعات انبار", -loss, indent=1, hint="کالای کم‌آمده در شمارش، خراب‌شده یا هدیه‌داده‌شده، به بهای تمام‌شده"))
+    if not expenses and not loss:
+        rows.append(_row("هزینه‌ای ثبت نشده", 0, indent=1))
+    total_exp = sum(e["amount"] for e in expenses) + loss
     rows += [_row("جمع هزینه‌ها", -total_exp, "subtotal"),
              _row("سود (زیان) خالص", net_sales - cogs - total_exp, "total")]
     missing = ledger.missing_costs(con, start, end)

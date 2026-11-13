@@ -91,6 +91,8 @@ def create_product(con, data: dict, user_id: int | None = None, *, quiet: bool =
     if opening:
         add_move(con, pid, opening, "opening", unit_cost=float(data.get("avg_cost") or 0), note="موجودی اولیه",
                  user_id=user_id, quiet=True)
+    elif data.get("avg_cost"):            # a cost with no stock yet must survive a recompute too
+        add_move(con, pid, 0, "revalue", unit_cost=float(data["avg_cost"]), note="قیمت اولیه", user_id=user_id, quiet=True)
     if not quiet:
         notify.activity(con, "product", f"محصول جدید: {name}", user_id=user_id, link=f"#/erp/products/{pid}")
     return pid
@@ -103,13 +105,11 @@ def update_product(con, product_id: int, data: dict, user_id: int | None = None)
     p = get_product(con, product_id)
     sets, args = [], []
     for field in PRODUCT_FIELDS:
-        if field not in data:
+        if field not in data or field == "avg_cost":
             continue
         value = data[field]
         if field in ("price", "low_stock"):
             value = _int(value, field)
-        elif field == "avg_cost":
-            value = float(value or 0)
         elif field == "active":
             value = 1 if value else 0
         elif field == "name":
@@ -124,27 +124,53 @@ def update_product(con, product_id: int, data: dict, user_id: int | None = None)
             value = (value or "").strip() or None
         sets.append(f"{field} = ?")
         args.append(value)
-    if not sets:
-        return
-    con.execute(f"UPDATE products SET {', '.join(sets)}, updated_at = ? WHERE id = ?", (*args, db.now(), product_id))
+    if sets:
+        con.execute(f"UPDATE products SET {', '.join(sets)}, updated_at = ? WHERE id = ?", (*args, db.now(), product_id))
     if "avg_cost" in data:
+        set_cost(con, product_id, float(data["avg_cost"] or 0), "ثبت دستی قیمت تمام‌شده", user_id)
         fill_missing_costs(con, [product_id])
+    if not sets and "avg_cost" not in data:
+        return
     notify.publish_after(con, {"type": "refresh", "scope": "products"})
 
 
-def add_move(con, product_id: int, qty: int, kind: str, *, unit_cost: float | None = None, ref_type: str | None = None,
-             ref_id: int | None = None, note: str | None = None, user_id: int | None = None, quiet: bool = False) -> dict:
-    p = get_product(con, product_id)
-    before, after = p["stock"], p["stock"] + qty
-    avg = p["avg_cost"]
+def _step(stock: int, avg: float, qty: int, unit_cost: float | None, kind: str) -> tuple[int, float]:
+    """One stock move's effect on (stock, average cost): the single rule add_move, recompute_product and the
+    historical balance sheet all use."""
+    if kind == "revalue":                                  # a cost set by hand or by a count (qty 0)
+        return stock, unit_cost
     if qty > 0 and unit_cost is not None:
-        base = max(before, 0)
-        avg = (base * avg + qty * unit_cost) / (base + qty)
+        if avg <= 0:                                       # units of unknown cost take the first known cost
+            avg = unit_cost
+        else:
+            base = max(stock, 0)
+            avg = (base * avg + qty * unit_cost) / (base + qty)
+    return stock + qty, avg
+
+
+def replay(moves) -> tuple[int, float]:
+    """(stock, average cost) after moves given as (qty, unit_cost, kind), in the order they apply."""
+    stock, avg = 0, 0.0
+    for qty, unit_cost, kind in moves:
+        stock, avg = _step(stock, avg, qty, unit_cost, kind)
+    return stock, avg
+
+
+def add_move(con, product_id: int, qty: int, kind: str, *, unit_cost: float | None = None, ref_type: str | None = None,
+             ref_id: int | None = None, note: str | None = None, user_id: int | None = None, quiet: bool = False,
+             date: str | None = None, offset: bool = False) -> dict:
+    """`date` is the document's date (the sale's, the purchase's; today by default). `offset` marks an outgoing
+    adjustment that only takes back what a document already moved (not a loss, so it carries no cost)."""
+    p = get_product(con, product_id)
+    before = p["stock"]
+    after, avg = _step(before, p["avg_cost"], qty, unit_cost, kind)
+    if kind == "adjust" and qty < 0 and unit_cost is None and not offset:
+        unit_cost = p["avg_cost"]                          # a loss is valued at the cost it had
     con.execute(
-        """INSERT INTO stock_moves (product_id, qty, kind, unit_cost, ref_type, ref_id, note, user_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (product_id, qty, kind, unit_cost, ref_type, ref_id, note, user_id, db.now()))
-    linked = p["woo_id"] is not None
+        """INSERT INTO stock_moves (product_id, qty, kind, unit_cost, ref_type, ref_id, note, user_id, created_at, date)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (product_id, qty, kind, unit_cost, ref_type, ref_id, note, user_id, db.now(), date or db.today()))
+    linked = p["woo_id"] is not None and qty != 0
     con.execute("UPDATE products SET stock = ?, avg_cost = ?, woo_state = CASE WHEN ? THEN 'pending' ELSE woo_state END,"
                 " updated_at = ? WHERE id = ?", (after, avg, 1 if linked else 0, db.now(), product_id))
     if not quiet:
@@ -154,6 +180,18 @@ def add_move(con, product_id: int, qty: int, kind: str, *, unit_cost: float | No
     if linked and _wake_sync not in con.after_commit:
         con.after_commit.append(_wake_sync)
     return {**p, "stock": after, "avg_cost": avg}
+
+
+def set_cost(con, product_id: int, cost: float, note: str, user_id: int | None = None, *, date: str | None = None) -> None:
+    """The one way to set a product's average cost outside a purchase: a valued move, so a recompute keeps it."""
+    if cost != get_product(con, product_id)["avg_cost"]:
+        add_move(con, product_id, 0, "revalue", unit_cost=cost, note=note, user_id=user_id, quiet=True, date=date)
+
+
+def shrinkage(con, start: str = "", end: str = "9999-12-31") -> float:
+    """Cost of stock written off, counted short, damaged or given away in a date range (outgoing adjustments)."""
+    return -float(con.execute("""SELECT IFNULL(SUM(qty * unit_cost), 0) FROM stock_moves
+                                 WHERE kind = 'adjust' AND qty < 0 AND date BETWEEN ? AND ?""", (start, end)).fetchone()[0])
 
 
 def _site_note(con, p: dict) -> str:
@@ -175,12 +213,8 @@ def _stock_alerts(con, p: dict, before: int, after: int, user_id: int | None) ->
 
 def recompute_product(con, product_id: int) -> None:
     """Rebuild stock and average cost from the move history (after a purchase is voided)."""
-    stock, avg = 0, 0.0
-    for m in con.execute("SELECT qty, unit_cost FROM stock_moves WHERE product_id = ? ORDER BY id", (product_id,)):
-        if m["qty"] > 0 and m["unit_cost"] is not None:
-            base = max(stock, 0)
-            avg = (base * avg + m["qty"] * m["unit_cost"]) / (base + m["qty"])
-        stock += m["qty"]
+    stock, avg = replay(con.execute("SELECT qty, unit_cost, kind FROM stock_moves WHERE product_id = ? ORDER BY id",
+                                    (product_id,)))
     p = get_product(con, product_id)
     linked = p["woo_id"] is not None
     con.execute("UPDATE products SET stock = ?, avg_cost = ?, woo_state = CASE WHEN ? THEN 'pending' ELSE woo_state END,"
@@ -191,14 +225,14 @@ def recompute_product(con, product_id: int) -> None:
 
 
 def adjust_stock(con, product_id: int, *, set_to: int | None = None, delta: int | None = None, reason: str = "",
-                 user: dict) -> dict:
+                 user: dict, date: str | None = None) -> dict:
     p = get_product(con, product_id)
     qty = (set_to - p["stock"]) if set_to is not None else (delta or 0)
     if qty == 0:
         return p
     note = reason.strip() or ("ناموجود کردن" if set_to == 0 else "اصلاح موجودی")
-    unit_cost = p["avg_cost"] if qty > 0 else None
-    result = add_move(con, product_id, qty, "adjust", unit_cost=unit_cost, note=note, user_id=user["id"])
+    result = add_move(con, product_id, qty, "adjust", unit_cost=p["avg_cost"], note=note, user_id=user["id"],
+                      date=date and _date(date))
     if p["woo_id"]:          # a number set by a person: the site gets it even if it was not counting this item
         con.execute("UPDATE products SET woo_counted = 1 WHERE id = ?", (product_id,))
     sign = "+" if qty > 0 else "−"
@@ -407,7 +441,7 @@ def create_sale(con, data: dict, user: dict | None, *, quiet: bool = False) -> i
                      it["discount"]))
         if it["product_id"]:
             res = add_move(con, it["product_id"], -it["qty"], "sale", ref_type="sale", ref_id=sale_id,
-                           user_id=user["id"] if user else None, quiet=quiet)
+                           user_id=user["id"] if user else None, quiet=quiet, date=_date(data.get("date")))
             stocks[it["product_id"]] = res["stock"]
 
     if commission:
@@ -442,7 +476,8 @@ def void_sale(con, sale_id: int, user: dict | None, reason: str = "") -> None:
     for it in con.execute("SELECT * FROM sale_items WHERE sale_id = ?", (sale_id,)).fetchall():
         if it["product_id"]:
             add_move(con, it["product_id"], it["qty"], "sale_void", unit_cost=it["unit_cost"], ref_type="sale",
-                     ref_id=sale_id, note="برگشت/ابطال فروش", user_id=user["id"] if user else None, quiet=True)
+                     ref_id=sale_id, note="برگشت/ابطال فروش", user_id=user["id"] if user else None, quiet=True,
+                     date=sale["date"])
     con.execute("DELETE FROM expenses WHERE sale_id = ?", (sale_id,))
     who = user["name"] if user else "سایت"
     notify.activity(con, "sale_void", f"↩️ فروش {sale['code']} باطل شد",
@@ -520,7 +555,7 @@ def create_purchase(con, data: dict, user: dict | None, *, quiet: bool = False) 
                        VALUES (?, ?, ?, ?, ?, ?)""",
                     (purchase_id, l["product_id"], l["qty"], l["unit_cost"], landed, l["line_total"]))
         add_move(con, l["product_id"], l["qty"], "purchase", unit_cost=landed, ref_type="purchase", ref_id=purchase_id,
-                 user_id=user["id"] if user else None, quiet=True)
+                 user_id=user["id"] if user else None, quiet=True, date=_date(data.get("date")))
     fill_missing_costs(con, [l["product_id"] for l in lines])
     if not quiet:
         supplier = f" از {data.get('supplier')}" if data.get("supplier") else ""
