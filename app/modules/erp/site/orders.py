@@ -185,7 +185,8 @@ def _update_sale(con, existing: dict, order: dict, fig: dict, status: str, modif
                    woo_lines = ? WHERE id = ?""",
                 (status, paid, fig["total"] if existing["status"] == "done" else existing["total"], fig["refunded"],
                  fig["shipping"], fig["fees"], fig["tax"], modified, db.now(),
-                 sig if existing["status"] == "done" and status in COUNTED and fig["lines"] else stored, existing["id"]))
+                 sig if existing["status"] == "done" and status in COUNTED and fig["lines"] and (rebuilt or stored in (None, sig))
+                 else stored, existing["id"]))      # an edit that could not be applied stays visible for the next try
     if changed_money and not quiet:
         notify.activity(con, "sync_warning", f"مبلغ سفارش سایت {existing['code']} تغییر کرد",
                         f"{ledger.toman(existing['total'])} ← {ledger.toman(fig['total'])}"
@@ -195,6 +196,22 @@ def _update_sale(con, existing: dict, order: dict, fig: dict, status: str, modif
         con.after_commit.append(lambda: receipts.website_invoice(existing["id"]))
     notify.publish_after(con, {"type": "refresh", "scope": "sales"})
     return "updated"
+
+
+async def process_deleted(oid) -> str:
+    """order.deleted webhook (delayed, carries only the id): ask the site what the order is now before voiding."""
+    try:
+        async with client.Woo() as woo:
+            data, _ = await woo.request("GET", f"orders/{oid}", {"_fields": client.ORDER_FIELDS})
+    except client.WooError as exc:
+        if exc.status != 404:
+            log.warning("order %s: delete webhook skipped, the site did not answer (%s); the pull decides", oid, exc)
+            return "skipped"
+        return await asyncio.to_thread(process_order, {"id": oid, "status": "trash"})
+    if data.get("status") == "trash":
+        data = {"id": oid, "status": "trash", "date_modified_gmt": data.get("date_modified_gmt")}
+        return await asyncio.to_thread(process_order, data)
+    return await asyncio.to_thread(safe_process, data)
 
 
 def process_order(order: dict, *, quiet: bool = False, catalog: dict | None = None) -> str:
@@ -287,11 +304,21 @@ async def pull_orders(since_iso: str | None = None) -> dict:
     params = {"dates_are_gmt": "true", "order": "asc", "_fields": client.ORDER_FIELDS, "per_page": 100}
     after = since_dt.strftime("%Y-%m-%dT%H:%M:%S")
     failed_ids = list(s.get("failed_orders") or [])
-    seen, done, failed = 0, False, 0
+    seen, done, failed, latest = 0, False, 0, ""
 
     def save(**more):
-        if not quiet:
-            client._save_woo({"failed_orders": failed_ids[-FAILED_KEEP:], **more})
+        if quiet:
+            return
+        dropped = failed_ids[:-FAILED_KEEP]
+        if dropped:
+            del failed_ids[:len(dropped)]
+            names = "، ".join(f"#{i}" for i in dropped)
+            log.warning("failed orders over the retry limit dropped: %s", names)
+            with db.tx() as con:
+                notify.activity(con, "sync_warning", "برای چند سفارش ناموفق دیگر تلاش نمی‌شود",
+                                f"سفارش‌های {names} وارد پنل نشدند و از فهرست تلاش مجدد افتادند؛ دستی بررسی کنید.",
+                                level="warning", link="#/erp/site", notify=True)
+        client._save_woo({"failed_orders": failed_ids, **more})
 
     def handle(order):
         nonlocal failed
@@ -311,14 +338,16 @@ async def pull_orders(since_iso: str | None = None) -> dict:
             except client.WooError as exc:
                 if exc.status == 404:
                     failed_ids.remove(oid)      # gone from the site
-                    continue
-                raise
+                else:
+                    log.warning("retry of order %s failed: %s", oid, exc)      # kept for the next run
+                continue
             await asyncio.to_thread(handle, data)
         page = 1
         for _ in range(PULL_PAGES):
             data, headers = await _read_orders(woo, {**params, "modified_after": after, "page": page})
             for order in data:
                 await asyncio.to_thread(handle, order)
+                latest = max(latest, order.get("date_modified_gmt") or "")
             seen += len(data)
             try:
                 done = page >= int(headers["x-wp-totalpages"])
@@ -339,8 +368,8 @@ async def pull_orders(since_iso: str | None = None) -> dict:
                 save(last_order_sync=f"{modified}+00:00")
     if done:
         save(last_order_sync=started.isoformat())
-    else:
-        save()
+    else:       # by date there is no cursor in the loop: without this a long backlog re-reads the same first pages
+        save(**({"last_order_sync": f"{latest[:19]}+00:00"} if _orderby == "date" and latest else {}))
     if seen:
         client.wlog("pull_orders", True, f"{seen} سفارش بررسی شد: {counts}" + ("" if done else " (ادامه در بررسی بعدی)"))
     return counts

@@ -11,6 +11,7 @@ Steps (each safe to repeat; running twice changes nothing the second time):
 """
 import asyncio
 import logging
+import threading
 from collections import defaultdict
 from datetime import datetime, timedelta, UTC
 
@@ -36,6 +37,7 @@ def _set_state(**changes) -> None:
         notify.publish_after(con, {"type": "site_sync", "state": s})
 
 
+_start_lock = threading.Lock()      # start() runs in the thread pool: check-and-set must be one step
 _queued = False       # set before the job is spawned: two clicks in a row must not start two syncs
 
 
@@ -46,14 +48,15 @@ def running() -> bool:
 def start(user: dict | None = None, *, recent_days: int | None = None) -> None:
     """Run in the background (the whole history can take a few minutes). `recent_days`: only orders changed in the
     last days (the nightly check), no snapshot needed."""
-    if running():
-        raise client.WooError("همگام‌سازی همین الان در حال اجراست")
-    if not client.configured():
-        raise client.WooError("اول در «تنظیمات ← اتصال‌ها» کلیدهای ووکامرس را وارد کنید")
-    if not recent_days:
-        _set_state(running=True, step="catalog", started_at=db.now(), error="", by=(user or {}).get("name") or "خودکار")
     global _queued
-    _queued = True
+    with _start_lock:
+        if running():
+            raise client.WooError("همگام‌سازی همین الان در حال اجراست")
+        if not client.configured():
+            raise client.WooError("اول در «تنظیمات ← اتصال‌ها» کلیدهای ووکامرس را وارد کنید")
+        if not recent_days:
+            _set_state(running=True, step="catalog", started_at=db.now(), error="", by=(user or {}).get("name") or "خودکار")
+        _queued = True
     try:
         jobs.spawn(run(user, recent_days=recent_days), name="erp.site_history")
     except Exception:

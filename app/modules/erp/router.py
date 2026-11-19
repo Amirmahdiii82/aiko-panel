@@ -481,7 +481,7 @@ async def woo_webhook(request: Request):
     topic = request.headers.get("x-wc-webhook-topic", "")
     data = json.loads(body or b"{}")
     if topic == "order.deleted":           # the payload is just {"id": ...}: void the sale like a cancelled order
-        result = await asyncio.to_thread(orders.process_order, {"id": data.get("id"), "status": "trash"})
+        result = await orders.process_deleted(data.get("id"))
         client.wlog("webhook", True, f"{topic} #{data.get('id')}: {result}")
     elif topic.startswith("order."):
         # a failing order: the pull retries it, the site is not told to resend
