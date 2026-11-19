@@ -12,20 +12,20 @@ export async function render(view, params, { setTitle }) {
   view.innerHTML = String(html`<div class="stack pricing">
     <div class="card tight"><div class="stack s12">
       <div class="row">
-        <div class="input-wrap" style="flex:1 1 260px">${icon("search")}<input enterkeyhint="search" class="input" type="search" id="fq" placeholder="جستجوی نام یا برند…" value="${f.q}"></div>
-        <select class="select" id="fbrand" style="width:auto;min-width:150px"><option value="">همه برندها</option></select>
-        <select class="select" id="fsite" style="width:auto;min-width:140px"><option value="">همه رقبا</option>
+        <div class="input-wrap" style="flex:1 1 260px">${icon("search")}<input enterkeyhint="search" class="input" type="search" id="fq" placeholder="جستجوی نام یا برند…" aria-label="جستجوی نام یا برند…" value="${f.q}"></div>
+        <select class="select auto" id="fbrand" aria-label="برند"><option value="">همه برندها</option></select>
+        <select class="select auto narrow" id="fsite" aria-label="رقیب"><option value="">همه رقبا</option>
           ${P.meta.sites.map((s) => html`<option value="${s.key}" ${f.site === s.key ? "selected" : ""}>${s.name}</option>`)}</select>
-        <select class="select" id="fsort" style="width:auto;min-width:190px">${SORTS.map(([k, l]) => html`<option value="${k}" ${f.sort === k ? "selected" : ""}>${l}</option>`)}</select>
+        <select class="select auto wider" id="fsort" aria-label="مرتب‌سازی">${SORTS.map(([k, l]) => html`<option value="${k}" ${f.sort === k ? "selected" : ""}>${l}</option>`)}</select>
         <a class="btn soft" href="/api/pricing/export.csv">${icon("download", "sm")} اکسل</a>
       </div>
       <div class="chips scroll" id="fpos">
-        <button class="chip ${!f.position && !f.opportunity ? "on" : ""}" data-p="">همه</button>
-        ${Object.entries(POS).map(([k, p]) => html`<button class="chip ${f.position === k ? "on" : ""}" data-p="${k}"><span class="dot" style="color:${p.color}"></span>${p.label}</button>`)}
-        <button class="chip ${f.opportunity === "raise" ? "on" : ""}" data-o="raise">${icon("piggy-bank", "sm")} فرصت افزایش قیمت</button>
+        <button class="chip ${!f.position && !f.opportunity ? "on" : ""}" aria-pressed="${!f.position && !f.opportunity}" data-p="">همه</button>
+        ${Object.entries(POS).map(([k, p]) => html`<button class="chip ${f.position === k ? "on" : ""}" aria-pressed="${f.position === k}" data-p="${k}"><span class="dot" style="color:${p.color}"></span>${p.label}</button>`)}
+        <button class="chip ${f.opportunity === "raise" ? "on" : ""}" aria-pressed="${f.opportunity === "raise"}" data-o="raise">${icon("piggy-bank", "sm")} فرصت افزایش قیمت</button>
       </div>
     </div></div>
-    <section class="card"><div class="table-wrap" id="ptable"><div class="skeleton" style="height:300px"></div></div></section>
+    <section class="card"><div class="table-wrap" id="ptable"><div class="skeleton h300"></div></div></section>
   </div>`);
 
   const load = async () => {
@@ -44,7 +44,7 @@ export async function render(view, params, { setTitle }) {
   $("#fsite", view).onchange = (e) => { P.filters.site = e.target.value; load(); };
   $("#fsort", view).onchange = (e) => { P.filters.sort = e.target.value; load(); };
   delegate(view, "click", "#fpos .chip", (e, b) => {
-    view.querySelectorAll("#fpos .chip").forEach((x) => x.classList.toggle("on", x === b));
+    view.querySelectorAll("#fpos .chip").forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-pressed", String(x === b)); });
     P.filters.position = b.dataset.p || "";
     P.filters.opportunity = b.dataset.o || "";
     load();
@@ -65,8 +65,8 @@ function table(items, total) {
   return html`<table class="t desk-only"><thead><tr>
       <th>محصول</th><th class="n">قیمت شما</th><th class="n">ارزان‌ترین رقیب</th><th class="n">میانه بازار</th>
       <th title="هر نقطه یک رقیب، لوزی قیمت شما؛ راست‌تر یعنی ارزان‌تر">بازه قیمت بازار</th><th>جایگاه نسبت به ارزان‌ترین</th></tr></thead><tbody>
-    ${items.map((r) => html`<tr class="clickable" data-pid="${r.id}">
-      <td><div class="prod-cell">${thumbs ? img(r.image) : ""}<div style="min-width:0"><div class="name">${r.name}</div>
+    ${items.map((r) => html`<tr class="clickable" tabindex="0" data-pid="${r.id}">
+      <td><div class="prod-cell">${thumbs ? img(r.image) : ""}<div class="min0"><div class="name">${r.name}</div>
         <div class="meta">${r.brand || ""}${pending(r)}</div></div></div></td>
       <td class="n"><b>${n(r.my_price)}</b>${!r.in_stock ? html`<div class="small muted">ناموجود</div>` : ""}</td>
       <td class="n">${r.min ? html`${n(r.min)}<div class="small muted">${siteName(r.cheapest_site)}</div>` : html`<span class="muted">—</span>`}</td>
@@ -74,7 +74,7 @@ function table(items, total) {
       <td>${ladder(r)}</td>
       <td>${posGap(r.position, r.gap_min_pct)}</td></tr>`)}
     </tbody></table>
-    <div class="p-mlist phone-only">${items.map((r) => html`<div class="list-item clickable" data-pid="${r.id}">
+    <div class="p-mlist phone-only">${items.map((r) => html`<div class="list-item clickable" tabindex="0" data-pid="${r.id}">
       ${thumbs ? img(r.image) : ""}
       <div class="grow"><div class="title">${r.name}</div>
         <div class="sub">شما <b class="num">${n(r.my_price)}</b>${r.min ? html`، ارزان‌ترین <span class="num">${n(r.min)}</span> در ${siteName(r.cheapest_site)}` : ""}${!r.in_stock ? "، ناموجود" : ""}${pending(r)}</div></div>

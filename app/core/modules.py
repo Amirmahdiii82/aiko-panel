@@ -22,7 +22,8 @@ import importlib
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any
+from collections.abc import Awaitable, Callable
 
 from fastapi import APIRouter
 
@@ -77,7 +78,7 @@ def load(ids: list[str]) -> dict[str, Module]:
     loaded.clear()
     for mid in ids:
         pkg = importlib.import_module(f"app.modules.{mid}")
-        mod: Module = getattr(pkg, "module")
+        mod: Module = pkg.module
         if mod.id != mid:
             raise RuntimeError(f"module package {mid!r} declares id {mod.id!r}")
         loaded[mid] = mod

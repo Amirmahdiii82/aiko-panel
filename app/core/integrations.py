@@ -16,8 +16,7 @@ import httpx
 from . import config, db
 
 PROXY_SCHEMES = ("http", "https", "socks5", "socks5h")
-UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
-      "Chrome/124.0 Safari/537.36 AikoPanel/1.0")
+UA = f"{config.BROWSER_UA} AikoPanel/1.0"
 
 
 class IntegrationError(ValueError):
@@ -103,12 +102,12 @@ async def test_woo() -> dict:
         params.update(consumer_key=s["key"], consumer_secret=s["secret"])
     else:
         auth = (s["key"], s["secret"])
-    async with httpx.AsyncClient(timeout=httpx.Timeout(45, connect=15), follow_redirects=True,
-                                 headers={"User-Agent": UA}) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(45, connect=15), follow_redirects=True, trust_env=False,
+                                 headers={"User-Agent": UA}) as client:      # the shop is Iranian: not the environment's proxy
         try:
             r = await client.get(f"{s['url']}/wp-json/wc/v3/products", params=params, auth=auth)
         except httpx.HTTPError as exc:
-            raise IntegrationError(f"ارتباط با سایت برقرار نشد ({exc.__class__.__name__})")
+            raise IntegrationError(f"ارتباط با سایت برقرار نشد ({exc.__class__.__name__})") from exc
         if r.status_code in (401, 403):
             raise IntegrationError("سایت کلید را نپذیرفت — کلید را با دسترسی «خواندن/نوشتن» بسازید "
                                    "یا گزینه «ارسال کلید در آدرس» را روشن کنید.")
@@ -149,4 +148,4 @@ async def test_proxy() -> dict:
         except httpx.HTTPError as exc:
             return exc.__class__.__name__
     results = await asyncio.gather(*(probe(u) for u in targets.values()))
-    return {"proxy": bool(proxy_url()), **dict(zip(targets, results))}
+    return {"proxy": bool(proxy_url()), **dict(zip(targets, results, strict=True))}

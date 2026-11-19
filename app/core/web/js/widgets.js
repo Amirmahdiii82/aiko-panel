@@ -6,15 +6,16 @@ import { MONTHS, WEEKDAYS, addDays, isoToJ, jToIso, monthLength, weekdayIndex } 
 // ---------------------------------------------------------------- money input
 export function moneyField({ name, label, value = "", hint = "", big = false, required = false, placeholder = "۰", suffix = "تومان", autofocus = false }) {
   const v = value === "" || value === null || value === undefined ? "" : num(value);
-  return html`<div class="field">
-    ${label ? html`<label>${label}${required ? " *" : ""}</label>` : ""}
+  // the label wraps the field, so a click on it focuses the input and the input has an accessible name
+  return html`<label class="field">
+    ${label ? html`<span class="label">${label}${required ? " *" : ""}</span>` : ""}
     <div class="input-wrap">
       <input class="input money has-suffix ${big ? "big" : ""}" name="${name}" inputmode="numeric" autocomplete="off"
-        value="${v}" placeholder="${placeholder}" data-money ${autofocus ? raw("autofocus") : ""}>
+        value="${v}" placeholder="${placeholder}" data-money ${label ? "" : raw(`aria-label="مبلغ (${esc(suffix)})"`)} ${autofocus ? raw("autofocus") : ""}>
       <span class="suffix">${suffix}</span>
     </div>
     <div class="hint words" data-words-for="${name}">${value ? numWords(value) + " " + suffix : hint}</div>
-  </div>`;
+  </label>`;
 }
 export function bindMoney(root) {
   delegate(root, "input", "input[data-money]", (e, el) => {
@@ -34,9 +35,11 @@ export function bindMoney(root) {
 
 // ---------------------------------------------------------------- Jalali date field
 export function dateField({ name, label, value }) {
+  // a button inside a label would take the label's click, so the name is given by aria-labelledby instead
+  const id = `df-${name}`;
   return html`<div class="field">
-    ${label ? html`<label>${label}</label>` : ""}
-    <button type="button" class="input date-btn" data-date="${name}">
+    ${label ? html`<span class="label" id="${id}">${label}</span>` : ""}
+    <button type="button" class="input date-btn" data-date="${name}" ${label ? raw(`aria-labelledby="${id}"`) : ""}>
       <span data-date-label>${jdate(value, { weekday: true })}</span>${icon("calendar", "sm")}
     </button>
     <input type="hidden" name="${name}" value="${value || ""}">
@@ -96,17 +99,17 @@ export function datePicker(anchor, iso, onPick) {
 }
 
 // ---------------------------------------------------------------- chip choices (radio-like)
-export function choiceChips(name, options, selected, { big = false, cls = "" } = {}) {
-  return html`<div class="chips ${cls}" data-choice="${name}">
+export function choiceChips(name, options, selected, { big = false, cls = "", label = "" } = {}) {
+  return html`<div class="chips ${cls}" data-choice="${name}" role="group" ${label ? raw(`aria-label="${esc(label)}"`) : ""}>
     ${options.map((o) => html`<button type="button" class="chip ${big ? "big" : ""} ${String(o.value) === String(selected) ? "on" : ""}"
-      data-value="${o.value}">${o.icon ? icon(o.icon, "sm") : ""}${o.label}</button>`)}
+      data-value="${o.value}" aria-pressed="${String(o.value) === String(selected)}">${o.icon ? icon(o.icon, "sm") : ""}${o.label}</button>`)}
     <input type="hidden" name="${name}" value="${selected ?? ""}">
   </div>`;
 }
 export function bindChoices(root, onChange) {
   delegate(root, "click", "[data-choice] .chip", (e, chip) => {
     const group = chip.closest("[data-choice]");
-    group.querySelectorAll(".chip").forEach((c) => c.classList.toggle("on", c === chip));
+    group.querySelectorAll(".chip").forEach((c) => { c.classList.toggle("on", c === chip); c.setAttribute("aria-pressed", String(c === chip)); });
     group.querySelector("input[type=hidden]").value = chip.dataset.value;
     onChange && onChange(group.dataset.choice, chip.dataset.value);
   });
@@ -115,7 +118,7 @@ export function bindChoices(root, onChange) {
 // ---------------------------------------------------------------- receipt upload
 export function uploadField({ name, label = "عکس رسید / فاکتور", value = "" }) {
   return html`<div class="field">
-    <label>${label}</label>
+    <span class="label">${label}</span>
     <label class="upload-box" data-upload="${name}">
       <span data-preview>${value ? previewHtml(value) : html`<span class="thumb">${icon("camera")}</span>`}</span>
       <span class="grow"><b data-upload-text>${value ? "رسید پیوست شد" : "عکس بگیرید یا فایل انتخاب کنید"}</b><br>
@@ -168,6 +171,29 @@ export function receiptLink(path) {
   return html`<a href="/uploads/${path}" target="_blank" title="نمایش رسید"><img class="receipt-thumb" src="/uploads/${path}" alt="رسید"></a>`;
 }
 
+// ---------------------------------------------------------------- inline field errors
+/** Say what is wrong next to the field (red ring plus a line under it) and put the cursor there: a toast is gone after a
+ *  few seconds and never says which field. The mark clears when the person edits or picks something in that field. */
+export function fieldError(control, message) {
+  const field = control.closest(".field");
+  if (!field) return toast(message, "error");
+  field.classList.add("invalid");
+  control.setAttribute("aria-invalid", "true");
+  let err = field.querySelector(":scope > .err");
+  if (!err) {
+    err = document.createElement("div");
+    err.className = "err";
+    err.setAttribute("role", "alert");
+    field.appendChild(err);
+  }
+  err.textContent = message;
+  const clear = () => { field.classList.remove("invalid"); control.removeAttribute("aria-invalid"); err.remove(); };
+  field.addEventListener("input", clear, { once: true });
+  field.addEventListener("click", clear, { once: true });
+  const target = control.matches("input, select, textarea, button") ? control : control.querySelector("button, input");
+  target?.focus();
+}
+
 // ---------------------------------------------------------------- form data
 export function formData(root) {
   const out = {};
@@ -198,17 +224,19 @@ export function emptyState(ico, title, text = "", action = "") {
 }
 /** A number tile. `hero` makes it the one dark tile of a row; `href` makes the whole tile a link and `link` adds a
  *  "see more" line along its bottom; `tone: "bad"` shows the number in red (a loss). */
-export function kpi({ label, value, unit = "", foot = "", ico = "", title = "", hero = false, href = "", link = "", tone = "" }) {
-  const body = html`${ico ? html`<span class="k-icon">${icon(ico)}</span>` : ""}
-    <div class="k-label">${label}</div>
+export function kpi({ label, value, unit = "", foot = "", title = "", hero = false, href = "", link = "", tone = "" }) {
+  const body = html`<div class="k-label">${label}</div>
     <div class="k-value num ${String(value) === "۰" ? "zero" : ""}">${value}${unit ? html`<span class="k-unit">${unit}</span>` : ""}</div>
     ${foot ? html`<div class="k-foot">${foot}</div>` : ""}
     ${link ? html`<div class="k-link">${link}</div>` : ""}`;
   const cls = `kpi ${hero ? "hero" : ""} ${tone}`;
   return href ? html`<a class="${cls}" href="${href}" title="${title}">${body}</a>` : html`<div class="${cls}" title="${title}">${body}</div>`;
 }
+/** A money tile: the rounded amount is the figure; the exact one is the tooltip, and on the hero tile (the screen's
+ *  answer) also a line of its own, because a tooltip does not exist on a phone. */
 export function moneyKpi(opts) {
-  return kpi({ ...opts, value: compact(opts.amount), unit: "تومان", title: `${num(opts.amount)} تومان` });
+  const foot = opts.hero ? html`<span class="num">${num(opts.amount)} تومان</span>${opts.foot ? html` <span>${opts.foot}</span>` : ""}` : opts.foot;
+  return kpi({ ...opts, foot, value: compact(opts.amount), unit: "تومان", title: `${num(opts.amount)} تومان` });
 }
 export function delta(cur, prev) {
   if (!prev) return "";
@@ -248,9 +276,6 @@ function initial(name) {
 export function avatar(name, cls = "") {
   return html`<span class="avatar ${cls}">${initial(name)}</span>`;
 }
-export function copyText(text) {
-  navigator.clipboard?.writeText(text).then(() => toast("کپی شد"), () => toast("کپی نشد", "error"));
-}
 export function selectOptions(options, selected, placeholder = "") {
   return html`${placeholder ? html`<option value="">${placeholder}</option>` : ""}${options.map((o) =>
     html`<option value="${o.value}" ${String(o.value) === String(selected ?? "") ? raw("selected") : ""}>${o.label}</option>`)}`;
@@ -260,7 +285,7 @@ const plain = (s) => String(s || "").replace(/[\p{Extended_Pictographic}\uFE0F]/
 /** Whether a feed list mixes modules (only then does each item carry its module's name). */
 export const mixedModules = (items) => new Set(items.map((a) => a.module).filter(Boolean)).size > 1;
 export function feedItem(a, { showModule = false } = {}) {
-  return html`<div class="feed-item ${a.link ? "clickable" : ""}" data-link="${a.link || ""}">
+  return html`<div class="feed-item ${a.link ? "clickable" : ""}" data-link="${a.link || ""}" ${a.link ? raw('tabindex="0" role="link"') : ""}>
     <span class="feed-icon ${a.level}">${icon(KIND_ICON[a.kind] || LEVEL_ICON[a.level] || "info")}</span>
     <div class="feed-body"><div class="feed-title">${plain(a.title)}${showModule && a.module ? html` <span class="role-pill">${moduleName(a.module)}</span>` : ""}</div>${a.body ? html`<div class="feed-text">${a.body}</div>` : ""}</div>
     <span class="feed-time" title="${a.created_at}">${ago(a.created_at)}</span>

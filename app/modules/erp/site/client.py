@@ -32,7 +32,12 @@ def sync_lock() -> asyncio.Lock:
 
 
 class WooError(Exception):
-    pass
+    def __init__(self, message: str = "", status: int | None = None):
+        super().__init__(message)
+        self.status = status            # the HTTP status when the site answered with an error
+
+
+good_responses = 0                      # counts successful answers from the site: a tick that made none proves nothing
 
 
 def settings() -> dict:
@@ -153,7 +158,10 @@ class Woo:
                 elif r.status_code >= 500:
                     last = f"خطای سرور سایت ({r.status_code})"
                 else:
-                    return self._answer(r)
+                    answer = self._answer(r)
+                    global good_responses
+                    good_responses += 1
+                    return answer
             if attempt < TRIES - 1:
                 await _sleep(_wait(r, attempt))
         raise WooError(last or "ارتباط با سایت برقرار نشد")
@@ -169,7 +177,7 @@ class Woo:
             if r.status_code in (401, 403):
                 hint = " — کلید را با دسترسی «خواندن/نوشتن» بسازید یا گزینه «ارسال کلید در آدرس» را روشن کنید."
                 raise WooError(f"سایت اجازه نداد: {msg or r.status_code}{hint}")
-            raise WooError(f"خطای سایت: {msg or r.status_code}")
+            raise WooError(f"خطای سایت: {msg or r.status_code}", r.status_code)
         return data, r.headers
 
     async def paged(self, path: str, params: dict | None = None, limit_pages: int = 50) -> list:
@@ -211,7 +219,7 @@ PRODUCT_FIELDS = ("id,name,type,price,images,permalink,status,manage_stock,stock
 
 
 # Every key process_order / order_figures / history read from an order (tests/test_woo_fixes.py checks the sale)
-ORDER_FIELDS = ("id,number,status,currency,date_created,line_items,refunds,total,total_tax,shipping_total,"
+ORDER_FIELDS = ("id,number,date_modified_gmt,status,currency,date_created,line_items,refunds,total,total_tax,shipping_total,"
                 "discount_total,fee_lines,billing,payment_method_title")
 
 
@@ -232,11 +240,13 @@ def _entry(p: dict, currency: str) -> dict:
 
 def _variation_entry(parent: dict, v: dict, currency: str) -> dict:
     label = " / ".join(a.get("option") or "" for a in v.get("attributes") or []) or f"#{v['id']}"
+    shared = v.get("manage_stock") == "parent" and parent.get("manage_stock") and isinstance(parent.get("stock"), int)
     return {**parent, "variation_id": v["id"], "type": "variation", "name": f"{parent['name']} — {label}",
             "variation_label": label, "price": to_toman(v.get("price"), currency),
             "image": (v.get("image") or {}).get("src") or parent["image"], "status": v.get("status"),
             # "parent": the color uses the product's shared stock; it has no count of its own
-            "manage_stock": v.get("manage_stock") is True, "stock": v.get("stock_quantity"),
+            "manage_stock": v.get("manage_stock") is True,
+            "stock": parent["stock"] if shared else v.get("stock_quantity"),
             "in_stock": v.get("stock_status") in ("instock", "onbackorder"), "sku": v.get("sku") or ""}
 
 
@@ -260,7 +270,12 @@ async def read_site(woo: "Woo", *, parents: list[int] | None = None, modified_af
     async def colors(p: dict) -> list:
         async with gate:
             return await woo.paged(f"products/{p['id']}/variations", {"_fields": VARIATION_FIELDS})
-    by_parent = dict(zip((p["id"] for p in variable), await asyncio.gather(*(colors(p) for p in variable)), strict=True))
+    try:
+        async with asyncio.TaskGroup() as tg:          # one failure cancels the other reads
+            tasks = [tg.create_task(colors(p)) for p in variable]
+    except ExceptionGroup as group:
+        raise group.exceptions[0] from None            # callers catch WooError, not a group
+    by_parent = {p["id"]: t.result() for p, t in zip(variable, tasks, strict=True)}
     entries = []
     for p in products:
         parent = _entry(p, currency)
@@ -327,7 +342,7 @@ async def ensure_webhooks(delivery_url: str) -> dict:
     if not configured(s):
         raise WooError("اول کلیدهای ووکامرس را وارد کنید")
     secret = s.get("webhook_secret") or ""
-    made, fixed = [], []
+    made, fixed, status = [], [], {}
     async with Woo(s) as woo:
         existing = [w for w in await woo.paged("webhooks", {}, limit_pages=5)
                     if (w.get("delivery_url") or "").rstrip("/") == delivery_url.rstrip("/")]
@@ -336,11 +351,13 @@ async def ensure_webhooks(delivery_url: str) -> dict:
             body = {"name": f"پنل آیکو — {label}", "topic": topic, "delivery_url": delivery_url, "secret": secret,
                     "status": "active", "api_version": "wp_api_v3"}
             if topic in by_topic:
-                await woo.request("PUT", f"webhooks/{by_topic[topic]['id']}", json=body)
+                data, _ = await woo.request("PUT", f"webhooks/{by_topic[topic]['id']}", json=body)
                 fixed.append(topic)
             else:
-                await woo.request("POST", "webhooks", json=body)
+                data, _ = await woo.request("POST", "webhooks", json=body)
                 made.append(topic)
-    _save_woo({"webhooks_at": db.now(), "webhooks_url": delivery_url, "webhooks_topics": list(WEBHOOK_TOPICS)})
+            status[topic] = data.get("status") or "unknown" if isinstance(data, dict) else "unknown"       # what the site says now
+    _save_woo({"webhooks_at": db.now(), "webhooks_url": delivery_url, "webhooks_topics": list(WEBHOOK_TOPICS),
+               "webhooks_status": status, "webhooks_error": ""})
     wlog("webhooks", True, f"{len(made)} وب‌هوک ساخته شد، {len(fixed)} وب‌هوک به‌روز شد")
     return {"created": made, "updated": fixed}

@@ -13,6 +13,7 @@ from ...core import auth
 from . import config, crawler, db, insights, research, schedule, sources
 from .matching import Matcher, Own
 from .runner import start_crawl
+from .textnorm import normalize
 
 log = logging.getLogger("aiko.pricing")
 router = APIRouter()
@@ -50,7 +51,7 @@ def save_schedule(body: ScheduleBody):
     try:
         saved = schedule.save(body.times)
     except schedule.ScheduleError as exc:
-        raise HTTPException(400, str(exc))
+        raise HTTPException(400, str(exc)) from exc
     return {"schedule": saved, "next_run": schedule.next_run()}
 
 
@@ -63,7 +64,6 @@ def summary():
 @router.get("/products", dependencies=[Viewer])
 def products(q: str = "", position: str = "", brand: str = "", site: str = "", opportunity: str = "",
              sort: str = "gap", include_untracked: bool = False):
-    from .textnorm import normalize
     rows = insights.analyse_all(include_untracked=include_untracked)
     if q:
         nq = normalize(q)
@@ -235,7 +235,7 @@ async def create_new_product(body: NewProductBody):
         np_id = c.execute(
             """INSERT INTO new_products(name, brand, cost, target_margin, search_query, status, created_at, updated_at)
                VALUES(?,?,?,?,?,'running',?,?)""",
-            (name, (body.brand or "").strip() or None, body.cost, body.target_margin or 25,
+            (name, (body.brand or "").strip() or None, body.cost, 25 if body.target_margin is None else body.target_margin,
              (body.search_query or "").strip() or None, now, now),
         ).lastrowid
     research.start(np_id)
@@ -294,6 +294,8 @@ class CrawlBody(BaseModel):
 @router.post("/crawl", dependencies=[Editor])
 async def crawl_now(body: CrawlBody | None = None):
     body = body or CrawlBody()
+    if crawler.is_running():                    # a rejected request must not lift a site's anti-captcha cooldown
+        raise HTTPException(409, "یک بروزرسانی در حال اجراست")
     for site in body.sites or []:
         crawler._set_cooldown(site, 0)
     if not start_crawl("manual", only_sites=body.sites, product_ids=body.product_ids):

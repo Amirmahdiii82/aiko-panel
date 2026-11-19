@@ -12,8 +12,9 @@
 //   { id, nav(role), pages: { "": () => import(...) }, settings?: () => import(...), allowed(role, page), enter(),
 //     action(role), quick(role), glance(data, role), css: [] }
 // A module's settings page is never routed on its own: it is a section of Settings (#/settings/<id>).
-import { $, api, avatar, closeAllSheets, delegate, emit, emptyState, esc, feedItem, html, mixedModules, icon, isDark, isOwner, isPhone,
+import { $, api, avatar, closeAllSheets, delegate, emit, emptyState, feedItem, html, mixedModules, icon, isDark, isOwner, isPhone,
   moduleSettingsAllowed, on, popover, reducedMotion, sheet, state, toast, toggleTheme } from "./kit.js";
+import { paletteOpen, togglePalette } from "./palette.js";
 import "./pill.js";
 
 const CORE_PAGES = {
@@ -129,10 +130,9 @@ function showLogin() {
 
 // ---------------------------------------------------------------- shell
 const mac = () => navigator.platform?.includes("Mac");
-function renderShell() {
-  const me = state.me;
-  unread = me.unread || 0;
-  $("#root").innerHTML = String(html`
+/** The whole signed-in page frame (top bar, dock, page head, tabs, view, phone bar) as markup; pure: it only reads `me`. */
+function shellHtml(me) {
+  return html`
     <div class="app">
       <header class="topnav">
         <a class="brand" href="#/" aria-label="خانه"><span class="brand-mark"><img src="/static/img/logo.png" alt=""></span>
@@ -166,7 +166,12 @@ function renderShell() {
         <div class="content" id="view"></div>
       </main>
       <nav class="bottom-nav" id="bottom-nav" aria-label="بخش‌ها"></nav>
-    </div>`);
+    </div>`;
+}
+function renderShell() {
+  const me = state.me;
+  unread = me.unread || 0;
+  $("#root").innerHTML = String(shellHtml(me));
   updateBell();
   $("#bell-btn").onclick = openNotifications;
   $("#me-btn").onclick = (e) => openMenu(e.currentTarget);
@@ -219,9 +224,7 @@ function bindTooltips(root) {
   root.addEventListener("click", () => { clearTimeout(timer); tip.dataset.state = "hidden"; });
 }
 
-// ---------------------------------------------------------------- command palette (Ctrl/⌘ K)
-// Jump to any page of any module you can open. Keyboard-first and used often, so it opens and closes instantly.
-const normFa = (s) => String(s || "").replace(/ي/g, "ی").replace(/ك/g, "ک").replace(/‌/g, " ").toLowerCase();
+// ---------------------------------------------------------------- command palette (Ctrl/⌘ K, see palette.js)
 function paletteItems() {
   const items = [];
   corePages().forEach((it) => items.push({ label: it.label, group: "عمومی", ico: it.ico, href: `#/${it.href}` }));
@@ -232,55 +235,11 @@ function paletteItems() {
   });
   return items;
 }
-function openPalette() {
-  if (document.querySelector(".palette-scrim")) return;
-  const all = paletteItems();
-  const opener = document.activeElement;
-  const wrap = document.createElement("div");
-  wrap.className = "palette-scrim";
-  wrap.innerHTML = String(html`<div class="palette" role="dialog" aria-modal="true" aria-label="رفتن به صفحه">
-    <div class="input-wrap">${icon("search")}<input class="input" id="pal-q" placeholder="نام صفحه یا کار…" autocomplete="off"
-      enterkeyhint="go" role="combobox" aria-controls="pal-list" aria-expanded="true"></div>
-    <div class="palette-list" id="pal-list" role="listbox"></div>
-    <div class="palette-foot"><span><kbd class="kbd">↑↓</kbd> انتخاب</span><span><kbd class="kbd">Enter</kbd> رفتن</span><span><kbd class="kbd">Esc</kbd> بستن</span></div>
-  </div>`);
-  document.body.appendChild(wrap);
-  const input = $("#pal-q", wrap), list = $("#pal-list", wrap);
-  let shown = all, active = 0;
-  const draw = () => {
-    const terms = normFa(input.value).split(/\s+/).filter(Boolean);
-    shown = all.filter((it) => terms.every((t) => normFa(`${it.label} ${it.group} ${it.sub || ""}`).includes(t)));
-    active = Math.min(active, Math.max(0, shown.length - 1));
-    list.innerHTML = shown.length ? String(html`${shown.map((it, i) => html`<button type="button" class="palette-item" role="option"
-        aria-selected="${i === active}" data-i="${i}">${icon(it.ico || "chevron-left")}<span class="grow ellipsis">${it.label}</span>
-        <span class="role-pill">${it.group}</span></button>`)}`)
-      : `<div class="palette-empty">صفحه‌ای با این نام نیست</div>`;
-  };
-  const select = (i) => {
-    active = i;
-    list.querySelectorAll(".palette-item").forEach((b) => b.setAttribute("aria-selected", String(Number(b.dataset.i) === i)));
-    list.querySelector(`[data-i="${i}"]`)?.scrollIntoView({ block: "nearest" });
-  };
-  const close = () => { wrap.remove(); if (opener && opener.isConnected) opener.focus({ preventScroll: true }); };
-  const go = (i) => { const it = shown[i]; if (!it) return; close(); location.hash = it.href.replace(/^#?/, "#"); };
-  input.addEventListener("input", () => { active = 0; draw(); });
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown") { e.preventDefault(); select(Math.min(shown.length - 1, active + 1)); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); select(Math.max(0, active - 1)); }
-    else if (e.key === "Enter") { e.preventDefault(); go(active); }
-    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
-  });
-  list.addEventListener("mousemove", (e) => { const b = e.target.closest("[data-i]"); if (b && Number(b.dataset.i) !== active) select(Number(b.dataset.i)); });
-  list.addEventListener("click", (e) => { const b = e.target.closest("[data-i]"); if (b) go(Number(b.dataset.i)); });
-  wrap.addEventListener("mousedown", (e) => { if (e.target === wrap) close(); });
-  draw();
-  input.focus();
-}
+const openPalette = () => { if (!paletteOpen()) togglePalette(paletteItems); };
 document.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === "k" || e.key === "K" || e.code === "KeyK") && state.me && $("#view")) {
     e.preventDefault();
-    const open = document.querySelector(".palette-scrim");
-    if (open) open.remove(); else openPalette();
+    togglePalette(paletteItems);
   }
 });
 
@@ -306,7 +265,7 @@ function openMenu(anchor) {
     { act: "logout", ico: "log-out", label: "خروج" },
   ];
   popover(anchor, String(html`<div class="menu">
-    <div class="menu-head">${avatar(me.user.name, "sm")}<div style="min-width:0"><b class="ellipsis">${me.user.name}</b><span>${isOwner() ? "مدیر کل" : "کاربر"}، @${me.user.username}</span></div></div>
+    <div class="menu-head">${avatar(me.user.name, "sm")}<div class="min0"><b class="ellipsis">${me.user.name}</b><span>${isOwner() ? "مدیر کل" : "کاربر"}، @${me.user.username}</span></div></div>
     ${items.map((it) => it.sep ? html`<div class="sep"></div>` : it.href
       ? html`<a href="${it.href}" data-close>${icon(it.ico)}${it.label}</a>`
       : html`<button type="button" data-act="${it.act}">${icon(it.ico)}${it.label}</button>`)}
@@ -382,23 +341,37 @@ function parseHash() {
   return { mod: "", page: parts[0] || "", params: parts.slice(1), query, qs: qs || "" };
 }
 
-async function route() {
-  if (!state.me || !$("#view")) return;
+/** Old links (bookmarks, notifications, bot messages) are rewritten to where the page lives now. True when it redirected. */
+function redirectMoved() {
   const [path, oldQs] = location.hash.replace(/^#\/?/, "").split("?");
   const [first, second, ...rest] = path.split("/");
   const moved = MOVED[first] ? [MOVED[first], second, ...rest] : modules[first] && second === "settings" ? ["settings", first, ...rest] : null;
-  if (moved) { location.replace(`#/${moved.filter((x) => x !== undefined).join("/")}${oldQs ? `?${oldQs}` : ""}`); return; }
+  if (!moved) return false;
+  location.replace(`#/${moved.filter((x) => x !== undefined).join("/")}${oldQs ? `?${oldQs}` : ""}`);
+  return true;
+}
+
+/** What the hash points at: the module (or core), the page the user may open, its params and its loader. A module that
+ *  failed to load has no loader (`failed` is set). */
+function resolveTarget() {
   let { mod, page, params, query, qs } = parseHash();
-  let loader;
+  let loader = null, failed = null;
   if (mod) {
     const m = modules[mod];
-    if (!m.def) return showError(`بخش «${m.info.name}» بارگذاری نشد`, m.error?.message);
-    if (!m.def.pages[page] || (m.def.allowed && !m.def.allowed(roleOf(mod), page))) { page = ""; params = []; }
-    loader = m.def.pages[page];
+    if (!m.def) failed = m;
+    else {
+      if (!m.def.pages[page] || (m.def.allowed && !m.def.allowed(roleOf(mod), page))) { page = ""; params = []; }
+      loader = m.def.pages[page];
+    }
   } else {
     if (!CORE_PAGES[page] || (page === "settings" && !canSettings())) { page = ""; params = []; }
     loader = CORE_PAGES[page];
   }
+  return { mod, page, params, query, qs, loader, failed };
+}
+
+/** Light up the current section, dock button and page tab. */
+function highlightNav(mod, page, params) {
   showModule(mod);
   // the home section is "on" for home only; activity/team/settings light up their dock button instead (the most
   // specific one: settings/team before settings)
@@ -410,18 +383,23 @@ async function route() {
   document.querySelectorAll("#dock [data-page]").forEach((a) => a.classList.toggle("on", a.dataset.page === lit));
   document.querySelectorAll("#subnav [data-nav]").forEach((a) => a.classList.toggle("on", a.dataset.nav === page));
   $("#subnav .on")?.scrollIntoView({ block: "nearest", inline: "center" });
+}
 
-  // same page, different sub-path (e.g. opening a detail): let the page handle it without re-rendering
-  if (current && current.mod === mod && current.page === page && current.onParams && qs === current.qs) {
-    current.onParams(params, query);
-    return;
-  }
+/** End the page that is open (its cleanup, its sheets) and give the next one a fresh #view: listeners a page attached
+ *  to it (delegate(view, …)) end with that page. */
+function freshView() {
   if (current && current.cleanup) current.cleanup();
+  current = null;
   closeAllSheets();
-  // a fresh #view for every page: listeners a page attached to it (delegate(view, …)) end with that page
   const stale = $("#view"), view = stale.cloneNode(false);
+  view.className = "content";                      // page-set state classes (loading…) never leak into the next page
   stale.replaceWith(view);
-  view.innerHTML = `<div class="stack"><div class="skeleton" style="height:120px"></div><div class="skeleton" style="height:320px"></div></div>`;
+  return view;
+}
+
+/** Load a page's module, render it into `view` and keep its cleanup / onParams hooks; a page the user left meanwhile is dropped. */
+async function mountPage(view, { mod, page, params, query, qs, loader }) {
+  view.innerHTML = `<div class="stack"><div class="skeleton h120"></div><div class="skeleton" style="height:320px"></div></div>`;
   window.scrollTo({ top: 0 });
   const token = Symbol();
   current = { mod, page, qs, cleanup: null, onParams: null, token };
@@ -446,8 +424,23 @@ async function route() {
     if (current.token === token) showError("این صفحه باز نشد", e.message);
   }
 }
+
+async function route() {
+  if (!state.me || !$("#view")) return;
+  if (redirectMoved()) return;
+  const target = resolveTarget();
+  highlightNav(target.mod, target.page, target.params);
+  // same page, different sub-path (e.g. opening a detail): let the page handle it without re-rendering
+  if (current && current.mod === target.mod && current.page === target.page && current.onParams && target.qs === current.qs) {
+    current.onParams(target.params, target.query);
+    return;
+  }
+  const view = freshView();       // the previous page is ended first, also when the next one is an error
+  if (target.failed) return showError(`بخش «${target.failed.info.name}» بارگذاری نشد`, target.failed.error?.message);
+  await mountPage(view, target);
+}
 function showError(title, detail = "") {
-  $("#view").innerHTML = String(emptyState("triangle-alert", title, esc(detail || "")));
+  $("#view").innerHTML = String(emptyState("triangle-alert", title, detail));   // emptyState escapes: no esc() here
 }
 
 // ---------------------------------------------------------------- live updates & notifications

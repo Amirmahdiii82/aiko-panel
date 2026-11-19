@@ -103,8 +103,8 @@ def test_a_cancelled_order_that_comes_back_is_not_taken_from_stock_again(owner):
     orders.process_order(_order(701))
     orders.process_order(_order(701, status="cancelled"))
     assert orders.process_order(_order(701, status="processing")) == "updated"
-    assert _sale(701)["status"] == "void"          # WOO-02: pinned current (wrong) value (should be done again)
-    assert _stock(pid)["stock"] == 10               # WOO-02: pinned current (wrong) value (site has taken 2 again -> 8)
+    assert _sale(701)["status"] == "done"          # WOO-02: counted again
+    assert _stock(pid)["stock"] == 8               # WOO-02: the site has taken the 2 again
 
 
 def test_partial_refund_only_changes_the_money(owner):
@@ -123,15 +123,15 @@ def test_full_refund_status_voids_the_sale_and_restocks(owner):
     assert (_sale(703)["status"], _stock(pid)["stock"]) == ("void", 10)
 
 
-def test_an_order_edited_on_the_site_updates_only_the_total(owner):
+def test_an_order_edited_on_the_site_rebuilds_its_lines(owner):
     pid = _linked()
     orders.process_order(_order(704, qty=1, shipping="0"))
     assert orders.process_order(_order(704, qty=2, shipping="0")) == "updated"
     s = _sale(704)
     assert s["total"] == 1_080_000                # the new total is taken ...
-    assert s["subtotal"] == 540_000               # BUG-06: pinned current (wrong) value (should be 1_080_000)
-    assert s["cogs"] == 100_000                   # BUG-06: pinned current (wrong) value (should be 200_000)
-    assert _stock(pid)["stock"] == 9              # BUG-06: pinned current (wrong) value (should be 8)
+    assert s["subtotal"] == 1_080_000             # BUG-06: lines, cogs and stock follow the edit
+    assert s["cogs"] == 200_000
+    assert _stock(pid)["stock"] == 8
 
 
 def test_on_hold_order_is_unpaid_and_ignored_statuses_create_nothing(owner):
@@ -202,7 +202,7 @@ def test_hand_count_message_counts_an_unchanged_panel_only_item_as_changed(owner
           panel_only=[{"name": "کیف", "qty": 4}])
     with db.tx() as con:
         result = stock.apply_count(con, [{"woo_id": 10, "variation_id": None}])
-    assert result["changed"] == 1 and result["same"] == 1      # BUG-27: pinned current (wrong) value (changed should be 0)
+    assert result["changed"] == 0 and result["same"] == 2      # BUG-27: an unchanged panel-only item is not a change
 
 
 # ---------------------------------------------------------------- sync cycle against fake_woo
@@ -222,10 +222,10 @@ def test_pull_orders_in_and_push_stock_out(fake_woo):
                            None, quiet=True)
     assert run(stock.push_pending()) == {"pushed": 1, "errors": 0}
 
-    assert [(r.method, r.path) for r in fake_woo.requests] == [("GET", "orders"), ("POST", "products/batch")]
-    pull, push = fake_woo.requests
+    assert [(r.method, r.path) for r in fake_woo.requests] == [("GET", "orders"), ("POST", "products/batch"), ("GET", "orders")]
+    pull, push, _late = fake_woo.requests
     assert pull.params["per_page"] == "100" and pull.params["page"] == "1"
-    assert pull.params["dates_are_gmt"] == "true" and pull.params["orderby"] == "date" and pull.params["order"] == "asc"
+    assert pull.params["dates_are_gmt"] == "true" and pull.params["orderby"] == "modified" and pull.params["order"] == "asc"
     assert pull.params["modified_after"][:2] == "20"
     assert push.json == {"update": [{"id": 10, "manage_stock": True, "stock_quantity": 2}]}
     assert push.auth.startswith("Basic ")

@@ -39,11 +39,19 @@ function make(canvas, build) {
     chart.update("none");
   };
   charts.add(chart);
-  const obs = new MutationObserver(() => {
-    if (!document.body.contains(canvas)) { chart.destroy(); charts.delete(chart); obs.disconnect(); }
-  });
-  obs.observe(document.body, { childList: true, subtree: true });
+  watch();
   return chart;
+}
+
+// One observer for all charts (not one per chart): when a page's view is replaced, its charts are destroyed here
+let sweeper = null;
+function watch() {
+  if (sweeper) return;
+  sweeper = new MutationObserver(() => {
+    charts.forEach((c) => { if (!document.body.contains(c.canvas)) { c.destroy(); charts.delete(c); } });
+    if (!charts.size) { sweeper.disconnect(); sweeper = null; }
+  });
+  sweeper.observe(document.body, { childList: true, subtree: true });
 }
 
 /** Bars, e.g. daily revenue: the latest bar in ink, the rest in grey. */

@@ -5,13 +5,16 @@ import logging
 import platform
 import shutil
 import sqlite3
+import time
 import uuid
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from pydantic import BaseModel, StrictBool
 from starlette.background import BackgroundTask
 
 from . import activity, auth, backup, bot, config, db, drive, events, integrations, jobs
@@ -22,18 +25,80 @@ router = APIRouter()
 User = Depends(auth.current_user)
 Admin = Depends(auth.admin_user)
 ALLOWED_UPLOADS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".pdf", ".gif"}
+STREAM_PING_SECONDS = 15        # also how often the live stream re-checks that its user may still listen
+
+
+# Request bodies: a malformed one is a 422 with a Persian message (the app's validation_error handler), not a 500.
+class LoginBody(BaseModel):
+    username: str | None = None
+    password: str | None = None
+
+
+class PasswordBody(BaseModel):
+    current: str | None = None
+    new: str | None = None
+
+
+class SeenBody(BaseModel):
+    id: int | None = None
+
+
+class TeamCreateBody(BaseModel):
+    username: str | None = None
+    name: str | None = None
+    password: str | None = None
+    grants: dict[str, str] | None = None
+    is_admin: StrictBool | None = None
+    profile: dict[str, Any] | None = None
+
+
+class TeamUpdateBody(BaseModel):
+    name: str | None = None
+    password: str | None = None
+    grants: dict[str, str] | None = None
+    is_admin: StrictBool | None = None
+    active: StrictBool | None = None          # strict: the string "false" must not read as true
+    profile: dict[str, Any] | None = None
+
+
+class NotifyBody(BaseModel):
+    bot: str | None = None
+    chat_ids: str | None = None
+    token: str | None = None
+    kinds: dict[str, bool] | None = None
+
+
+class IntegrationsBody(BaseModel):
+    woo: dict[str, Any] | None = None
+    proxy_url: str | None = None
+    openrouter_key: str | None = None
+    clear_openrouter_key: bool | None = None
+
+
+class DriveBody(BaseModel):
+    client_id: str | None = None
+    client_secret: str | None = None
+    cap_mb: int | None = None
+
+
+class BackupChannelBody(BaseModel):
+    enabled: bool | None = None
+    via: str | None = None
+    chat_id: str | int | None = None
+    hours: int | str | None = None
+    token: str | None = None
+    clear_token: bool | None = None
 
 
 # ---------------------------------------------------------------- auth
 @router.post("/api/login")
-async def login(request: Request):
-    body = await request.json()
+async def login(body: LoginBody, request: Request):
     ip = auth.client_ip(request)
     auth.check_rate_limit(ip)
     with db.core.read() as con:
         user = db.one(con.execute("SELECT * FROM users WHERE username = ? AND active = 1",
-                                  ((body.get("username") or "").strip(),)))
-    if not user or not auth.verify_password(body.get("password") or "", user["password_hash"]):
+                                  ((body.username or "").strip(),)))
+    if not user or not auth.verify_password(body.password or "", user["password_hash"]):
         auth.record_failure(ip)
         raise HTTPException(401, "نام کاربری یا رمز عبور اشتباه است")
     token = auth.create_session(user["id"], request)
@@ -67,13 +132,12 @@ def me(user=User):
 
 
 @router.post("/api/me/password")
-async def change_password(request: Request, user=User):
-    body = await request.json()
-    new = body.get("new") or ""
+async def change_password(body: PasswordBody, request: Request, user=User):
+    new = body.new or ""
     auth.check_password_strength(new)
     with db.core.tx() as con:
         row = con.execute("SELECT password_hash FROM users WHERE id = ?", (user["id"],)).fetchone()
-        if not auth.verify_password(body.get("current") or "", row[0]):
+        if not auth.verify_password(body.current or "", row[0]):
             raise HTTPException(400, "رمز فعلی اشتباه است")
         con.execute("UPDATE users SET password_hash = ? WHERE id = ?", (auth.hash_password(new), user["id"]))
         # sign out every other device
@@ -155,19 +219,27 @@ def activity_list(before: int | None = None, limit: int = 40, only_notify: bool 
 
 
 @router.post("/api/activity/seen")
-async def activity_seen(request: Request, user=User):
-    body = await request.json()
+def activity_seen(body: SeenBody, user=User):
     with db.core.tx() as con:
-        con.execute("UPDATE users SET notif_seen = MAX(notif_seen, ?) WHERE id = ?", (int(body.get("id") or 0), user["id"]))
+        con.execute("UPDATE users SET notif_seen = MAX(notif_seen, ?) WHERE id = ?", (body.id or 0, user["id"]))
     return {"ok": True}
 
 
 @router.get("/api/stream")
 async def stream(request: Request):
-    user = auth.user_from_token(request.cookies.get(auth.COOKIE))
-    if not user:
+    token = request.cookies.get(auth.COOKIE)
+    viewer = auth.user_from_token(token)
+    if not viewer:
         raise HTTPException(401, "ابتدا وارد شوید")
+    checked = time.monotonic()
     q = events.subscribe()
+
+    def still_allowed() -> bool:
+        """Re-read the session (and grants) at most every STREAM_PING_SECONDS, whether events flow or not."""
+        nonlocal viewer, checked
+        if time.monotonic() - checked >= STREAM_PING_SECONDS:
+            viewer, checked = auth.user_from_token(token), time.monotonic()   # signed out / deactivated / expired: None
+        return viewer is not None
 
     async def gen():
         try:
@@ -176,11 +248,15 @@ async def stream(request: Request):
                 if await request.is_disconnected():
                     break
                 try:
-                    event = await asyncio.wait_for(q.get(), timeout=15)
-                except asyncio.TimeoutError:
+                    event = await asyncio.wait_for(q.get(), timeout=STREAM_PING_SECONDS)
+                except TimeoutError:
+                    if not still_allowed():
+                        break
                     yield ": ping\n\n"
                     continue
-                if visible(event, user):
+                if not still_allowed():
+                    break
+                if visible(event, viewer):
                     yield f"data: {events.encode(event)}\n\n"
         finally:
             events.unsubscribe(q)
@@ -237,15 +313,14 @@ def _ensure_an_admin_remains(con) -> None:
 
 
 @router.post("/api/team")
-async def team_create(request: Request, user=Admin):
-    body = await request.json()
-    username, name = (body.get("username") or "").strip(), (body.get("name") or "").strip()
-    password = body.get("password") or ""
+async def team_create(body: TeamCreateBody, user=Admin):
+    username, name = (body.username or "").strip(), (body.name or "").strip()
+    password = body.password or ""
     if not username or not name:
         raise HTTPException(400, "نام و نام کاربری را وارد کنید")
     auth.check_password_strength(password)
-    grants = _clean_grants(body.get("grants"))
-    is_admin = bool(body.get("is_admin"))
+    grants = _clean_grants(body.grants)
+    is_admin = bool(body.is_admin)
     if not is_admin and not grants:
         raise HTTPException(400, "حداقل یک بخش را برای این کاربر فعال کنید")
     try:
@@ -256,48 +331,46 @@ async def team_create(request: Request, user=Admin):
             _save_grants(con, uid, grants)
             activity.record(con, "core", "user", f"کاربر جدید: {name}", f"توسط {user['name']}", user_id=user["id"])
     except sqlite3.IntegrityError:
-        raise HTTPException(400, "این نام کاربری قبلاً استفاده شده")
+        raise HTTPException(400, "این نام کاربری قبلاً استفاده شده") from None
     saved = {"id": uid, "username": username, "name": name, "is_admin": is_admin, "active": True,
              "access": auth.module_access(is_admin, grants)}
     try:
-        events.emit("user.saved", strict=True, user=saved, profile=body.get("profile") or {}, created=True)
+        events.emit("user.saved", strict=True, user=saved, profile=body.profile or {}, created=True)
     except Exception as exc:
         log.exception("module hook failed for new user %s", uid)
-        raise HTTPException(500, f"کاربر ساخته شد ولی تنظیم یکی از بخش‌ها ناموفق بود: {exc}")
+        raise HTTPException(500, f"کاربر ساخته شد ولی تنظیم یکی از بخش‌ها ناموفق بود: {exc}") from exc
     return {"id": uid}
 
 
 @router.put("/api/team/{user_id}")
-async def team_update(user_id: int, request: Request, user=Admin):
-    body = await request.json()
+def team_update(user_id: int, body: TeamUpdateBody, user=Admin):
     with db.core.tx() as con:
         u = db.one(con.execute("SELECT * FROM users WHERE id = ?", (user_id,)))
         if not u:
             raise HTTPException(404, "کاربر پیدا نشد")
-        is_admin = bool(body.get("is_admin", u["is_admin"]))
-        active = bool(body.get("active", u["active"]))
+        is_admin = bool(u["is_admin"]) if body.is_admin is None else body.is_admin
+        active = bool(u["active"]) if body.active is None else body.active
         if user_id == user["id"] and (not active or not is_admin):
             raise HTTPException(400, "نمی‌توانید دسترسی مدیر یا حساب خودتان را غیرفعال کنید")
-        con.execute("UPDATE users SET name = ?, is_admin = ?, active = ? WHERE id = ?",
-                    ((body.get("name") or u["name"]).strip(), int(is_admin), int(active), user_id))
-        if "grants" in body:
-            _save_grants(con, user_id, _clean_grants(body["grants"]))
-        if body.get("password"):
-            auth.check_password_strength(body["password"])
-            con.execute("UPDATE users SET password_hash = ? WHERE id = ?", (auth.hash_password(body["password"]), user_id))
+        name = (body.name or u["name"]).strip()
+        con.execute("UPDATE users SET name = ?, is_admin = ?, active = ? WHERE id = ?", (name, int(is_admin), int(active), user_id))
+        if "grants" in body.model_fields_set:
+            _save_grants(con, user_id, _clean_grants(body.grants))
+        if body.password:
+            auth.check_password_strength(body.password)
+            con.execute("UPDATE users SET password_hash = ? WHERE id = ?", (auth.hash_password(body.password), user_id))
             auth.delete_user_sessions(con, user_id)
         if not active:
             auth.delete_user_sessions(con, user_id)
         _ensure_an_admin_remains(con)
         grants = {r["module"]: r["role"] for r in con.execute("SELECT module, role FROM user_modules WHERE user_id = ?", (user_id,))}
-        name = (body.get("name") or u["name"]).strip()
     saved = {"id": user_id, "username": u["username"], "name": name, "is_admin": is_admin, "active": active,
              "access": auth.module_access(is_admin, grants)}
     try:
-        events.emit("user.saved", strict=True, user=saved, profile=body.get("profile") or {}, created=False)
+        events.emit("user.saved", strict=True, user=saved, profile=body.profile or {}, created=False)
     except Exception as exc:
         log.exception("module hook failed for user %s", user_id)
-        raise HTTPException(500, f"ذخیره شد ولی تنظیم یکی از بخش‌ها ناموفق بود: {exc}")
+        raise HTTPException(500, f"ذخیره شد ولی تنظیم یکی از بخش‌ها ناموفق بود: {exc}") from exc
     return {"ok": True}
 
 
@@ -317,17 +390,16 @@ def notify_get(user=Admin):
 
 
 @router.put("/api/notify")
-async def notify_save(request: Request, user=Admin):
-    body = await request.json()
+def notify_save(body: NotifyBody, user=Admin):
     with db.core.tx() as con:
         s = activity.notify_settings(con)
         for k in ("bot", "chat_ids"):
-            if k in body:
-                s[k] = (body[k] or "").strip() if isinstance(body[k], str) else body[k]
-        if body.get("token"):
-            s["token"] = body["token"].strip()
-        if isinstance(body.get("kinds"), dict):
-            s["kinds"] = {**(s.get("kinds") or {}), **{k: bool(v) for k, v in body["kinds"].items()}}
+            if k in body.model_fields_set:
+                s[k] = (getattr(body, k) or "").strip()
+        if body.token:
+            s["token"] = body.token.strip()
+        if body.kinds is not None:
+            s["kinds"] = {**(s.get("kinds") or {}), **body.kinds}
         db.core.set_setting("notify", s, con)
     return {"ok": True}
 
@@ -379,20 +451,19 @@ def integrations_get(user=Admin):
 
 
 @router.put("/api/integrations")
-async def integrations_save(request: Request, user=Admin):
-    body = await request.json()
+def integrations_save(body: IntegrationsBody, user=Admin):
     try:
-        if isinstance(body.get("woo"), dict):
-            integrations.save_woo(body["woo"])
-        if "proxy_url" in body:
-            integrations.save_proxy(body["proxy_url"] or "")
-        if body.get("openrouter_key"):
-            integrations.save_openrouter_key(body["openrouter_key"])
-        if body.get("clear_openrouter_key"):
+        if body.woo is not None:
+            integrations.save_woo(body.woo)
+        if "proxy_url" in body.model_fields_set:
+            integrations.save_proxy(body.proxy_url or "")
+        if body.openrouter_key:
+            integrations.save_openrouter_key(body.openrouter_key)
+        if body.clear_openrouter_key:
             integrations.save_openrouter_key("")
     except integrations.IntegrationError as exc:
-        raise HTTPException(400, str(exc))
-    events.emit("integrations.saved", keys=sorted(k for k in body if k != "openrouter_key"))
+        raise HTTPException(400, str(exc)) from exc
+    events.emit("integrations.saved", keys=sorted(body.model_fields_set - {"openrouter_key"}))
     activity.record(None, "core", "integrations", "تنظیمات اتصال‌ها تغییر کرد", f"توسط {user['name']}", user_id=user["id"])
     return _integrations_view()
 
@@ -402,7 +473,7 @@ async def integrations_woo_test(user=Admin):
     try:
         return await integrations.test_woo()
     except integrations.IntegrationError as exc:
-        raise HTTPException(400, str(exc))
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.post("/api/integrations/proxy/test")
@@ -419,7 +490,7 @@ def _drive_call(fn):
     try:
         return fn()
     except drive.DriveError as exc:
-        raise HTTPException(400, str(exc))
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.get("/api/drive")
@@ -428,18 +499,17 @@ def drive_get(request: Request, user=Admin):
 
 
 @router.put("/api/drive")
-async def drive_save(request: Request, user=Admin):
-    body = await request.json()
+def drive_save(body: DriveBody, request: Request, user=Admin):
     changes = {}
-    if "client_id" in body:
-        changes["client_id"] = (body["client_id"] or "").strip()
-    if (body.get("client_secret") or "").strip():
-        changes["client_secret"] = body["client_secret"].strip()
-    if "cap_mb" in body:
-        changes["cap_mb"] = max(100, min(200_000, int(body["cap_mb"] or drive.DEFAULT_CAP_MB)))
+    if "client_id" in body.model_fields_set:
+        changes["client_id"] = (body.client_id or "").strip()
+    if (body.client_secret or "").strip():
+        changes["client_secret"] = body.client_secret.strip()
+    if "cap_mb" in body.model_fields_set:
+        changes["cap_mb"] = max(100, min(200_000, body.cap_mb or drive.DEFAULT_CAP_MB))
         changes["cap_warned"] = False
     drive.save(changes)
-    if "cap_mb" in body:
+    if "cap_mb" in body.model_fields_set:
         drive.retry()
     return drive.public_view(_drive_redirect(request))
 
@@ -472,7 +542,7 @@ async def drive_test(user=Admin):
         await drive.ensure_folder([])
         return {"quota": await drive.quota()}
     except drive.DriveError as exc:
-        raise HTTPException(400, str(exc))
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.post("/api/drive/backfill")
@@ -510,23 +580,22 @@ def backup_channel_get(user=Admin):
 
 
 @router.put("/api/backup/channel")
-async def backup_channel_save(request: Request, user=Admin):
-    body = await request.json()
+def backup_channel_save(body: BackupChannelBody, user=Admin):
     changes = {}
-    if "enabled" in body:
-        changes["enabled"] = bool(body["enabled"])
-    if body.get("via") in backup.MESSENGERS and body["via"] != backup.channel_settings()["via"]:
-        changes.update(via=body["via"], chat_id="", token="")       # a channel and a bot belong to one messenger
-    if "chat_id" in body and "chat_id" not in changes:
-        changes["chat_id"] = str(body["chat_id"] or "").strip()
-    if "hours" in body:
+    if "enabled" in body.model_fields_set:
+        changes["enabled"] = bool(body.enabled)
+    if body.via in backup.MESSENGERS and body.via != backup.channel_settings()["via"]:
+        changes.update(via=body.via, chat_id="", token="")       # a channel and a bot belong to one messenger
+    if "chat_id" in body.model_fields_set and "chat_id" not in changes:
+        changes["chat_id"] = str(body.chat_id or "").strip()
+    if "hours" in body.model_fields_set:
         try:
-            changes["hours"] = min(24, max(1, int(body["hours"] or 1)))
-        except (TypeError, ValueError):
-            raise HTTPException(400, "فاصله پشتیبان‌گیری باید عدد (ساعت) باشد")
-    if body.get("token"):
-        changes["token"] = str(body["token"]).strip()
-    if body.get("clear_token"):
+            changes["hours"] = min(24, max(1, int(body.hours or 1)))
+        except ValueError:
+            raise HTTPException(400, "فاصله پشتیبان‌گیری باید عدد (ساعت) باشد") from None
+    if body.token:
+        changes["token"] = body.token.strip()
+    if body.clear_token:
         changes["token"] = ""
     backup._save_channel(changes)
     return _channel_view()
@@ -544,9 +613,10 @@ async def backup_channel_chats(user=Admin):
         return [c for c in seen if c["type"] in ("channel", "supergroup", "group")]
     try:
         return await activity.bot_updates({"bot": s["via"], "token": token})
-    except Exception as exc:
+    except Exception as exc:     # any transport/proxy/parse failure gets the same advice; the cause goes to the log
+        log.warning("backup channel chat lookup failed: %s", exc)
         raise HTTPException(400, f"ارتباط با {name} برقرار نشد ({exc.__class__.__name__})"
-                                 + (" — پروکسی را بررسی کنید" if s["via"] == "telegram" else ""))
+                                 + (" — پروکسی را بررسی کنید" if s["via"] == "telegram" else "")) from exc
 
 
 @router.post("/api/backup/channel/send")
@@ -594,7 +664,7 @@ async def system_backup_zip(user=Admin):
 
 # ---------------------------------------------------------------- uploads (receipts, invoices, ...)
 @router.post("/api/uploads")
-async def upload(file: UploadFile = File(...), user=User):
+async def upload(file: UploadFile = File(...), user=User):  # noqa: B008 (FastAPI idiom)
     ext = Path(file.filename or "").suffix.lower()
     if ext not in ALLOWED_UPLOADS:
         raise HTTPException(400, "فقط عکس یا PDF")
@@ -627,6 +697,8 @@ def _shrink_photo(path: Path) -> Path:
     150–400 KB). Keeps every receipt small on the server and in Google Drive. Unreadable formats stay as they are."""
     if path.suffix.lower() == ".pdf" or path.stat().st_size <= PHOTO_KEEP_BELOW and path.suffix.lower() in (".jpg", ".jpeg"):
         return path
+    out = path.with_suffix(".jpg")
+    tmp = out.with_name(out.stem + ".tmp.jpg")
     try:
         from PIL import Image, ImageOps
         with Image.open(path) as im:
@@ -634,10 +706,10 @@ def _shrink_photo(path: Path) -> Path:
             if im.mode not in ("RGB", "L"):
                 im = im.convert("RGB")
             im.thumbnail((PHOTO_EDGE, PHOTO_EDGE))
-            out = path.with_suffix(".jpg")
-            tmp = out.with_name(out.stem + ".tmp.jpg")
             im.save(tmp, "JPEG", quality=PHOTO_QUALITY, optimize=True, progressive=True)
-    except Exception:
+    except Exception as exc:     # a photo Pillow cannot read stays as uploaded
+        log.warning("photo shrink skipped for %s: %s", path.name, exc)
+        tmp.unlink(missing_ok=True)
         return path
     if tmp.stat().st_size >= path.stat().st_size and path.suffix.lower() in (".jpg", ".jpeg"):
         tmp.unlink()
@@ -665,7 +737,8 @@ def healthz():
         try:
             database.check()
             status[name] = "ok"
-        except Exception as exc:
+        except Exception as exc:     # a health probe reports every failure instead of raising
+            log.warning("health check failed for %s: %s", name, exc)
             status[name] = f"error: {exc}"
     ok = all(v == "ok" for v in status.values())
     return JSONResponse({"ok": ok, "version": config.VERSION or "dev", "databases": status}, status_code=200 if ok else 503)

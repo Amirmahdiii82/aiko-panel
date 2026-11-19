@@ -2,6 +2,7 @@
 from app.core import db, modules
 
 from .conftest import H
+from datetime import UTC
 
 
 def test_pricing_api_on_an_empty_database(owner):
@@ -40,8 +41,8 @@ def test_offer_review_flow(owner):
 
 
 def _ago(days: float) -> str:
-    from datetime import datetime, timedelta, timezone
-    return (datetime.now(timezone.utc) - timedelta(days=days)).replace(microsecond=0).isoformat()
+    from datetime import datetime, timedelta
+    return (datetime.now(UTC) - timedelta(days=days)).replace(microsecond=0).isoformat()
 
 
 def test_old_prices_are_used_and_flagged_instead_of_reading_as_no_competitor(owner):
@@ -80,7 +81,9 @@ def test_matcher_tells_colours_apart_and_distrusts_brandless_lookalikes():
     from app.modules.pricing.matching import Candidate, Matcher, Own
     from app.modules.pricing import config
     m = Matcher(["خط چشم ماژیکی قهوه ای هدی بیوتی", "ریمل قهوه ای آرت اسکین مدل Sky High", "لیپ تینت پپتاید روود Rhode"])
-    c = lambda t: Candidate("basalam", "1", t, "", 100000)
+    def c(t):
+        return Candidate("basalam", "1", t, "", 100000)
+
     brown = Own(1, "خط چشم ماژیکی قهوه‌ای هدی بیوتی Huda Beauty", "Huda Beauty")
     assert m.score(brown, c("خط چشم ماژیکی قهوه ای هدی بیوتی Huda Beauty"))[0] >= config.MATCH_AUTO
     score, reasons = m.score(brown, c("خط چشم ماژیکی مشکی هدی بیوتی Huda Beauty"))

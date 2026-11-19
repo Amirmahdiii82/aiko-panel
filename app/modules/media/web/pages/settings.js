@@ -20,7 +20,7 @@ export async function render(view, params, { setTitle }) {
           <button class="btn ghost" type="button" id="test">${icon("zap", "sm")} آزمایش اتصال</button></div>
         <div class="divider"></div>
         <form class="stack s12" id="f">
-          <div class="field"><label>سقف هزینه ماهانه (دلار، ۰ = بدون سقف)</label><input class="input ltr" name="monthly_limit_usd" inputmode="decimal" value="${s.monthly_limit_usd || 0}"></div>
+          <label class="field"><span class="label">سقف هزینه ماهانه (دلار، ۰ = بدون سقف)</span><input class="input ltr" name="monthly_limit_usd" inputmode="decimal" value="${s.monthly_limit_usd || 0}"></label>
           <div class="row"><button class="btn primary" type="submit">${icon("check")} ذخیره</button></div>
         </form>
       </section>
@@ -29,7 +29,7 @@ export async function render(view, params, { setTitle }) {
         <div class="money-big num ltr" style="text-align:right">${usd(cfg.month_spend) || "$0"}</div>
         <p class="small muted">هزینه گزارش‌شده OpenRouter برای ساخته‌های این ماه${cfg.monthly_limit_usd ? `، سقف: ${usd(cfg.monthly_limit_usd)}` : ""}</p>
         <div class="divider"></div>
-        <ul class="small" style="line-height:2.1;padding-inline-start:20px">
+        <ul class="small prose loose prose-list">
           <li>قبل از هر ساخت، قیمت اعلام‌شده هر مدل نشان داده و تأیید گرفته می‌شود.</li>
           <li>اگر سقف ماهانه پر شود، ساخت جدید تا ماه بعد (یا تغییر سقف) متوقف می‌شود.</li>
           <li>چه کسی بتواند بسازد را در «تیم و دسترسی‌ها» تعیین کنید (نقش «سازنده»).</li>

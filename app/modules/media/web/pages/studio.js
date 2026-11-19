@@ -19,6 +19,154 @@ const IDEAS = [
 const prefs = () => storage("media-composer") || {};
 const savePrefs = (p) => storage("media-composer", p);
 
+// ---------------------------------------------------------------- pure pieces: data in, markup (or fields) out
+
+/** The composer form of a mode. `face` is the content of the model picker button. */
+function composerHtml(image, compare, face) {
+  return html`
+  <div class="seg" role="group" aria-label="نوع خروجی">
+    <button class="${!image ? "on" : ""}" aria-pressed="${!image}" data-mode="video">${icon("video", "sm")} ویدیو</button>
+    <button class="${image ? "on" : ""}" aria-pressed="${image}" data-mode="image">${icon("image", "sm")} تصویر</button>
+  </div>
+  <div>
+    <div class="c-label"><span>مدل</span><label class="check small"><span class="switch" style="transform:scale(.8)"><input type="checkbox" id="compare" ${compare ? raw("checked") : ""}><span></span></span>مقایسه تا ۳ مدل</label></div>
+    <button class="model-trigger" id="pick">${face}</button>
+    <div class="sel-models" id="selChips"></div>
+    <p class="small warn-ink mt8 hidden" id="compat"></p>
+  </div>
+  <div>
+    <div class="c-label"><label for="prompt">متن درخواست (پرامپت)</label><button class="btn xs ghost" id="ideasBtn">${icon("lightbulb", "sm")} ایده</button></div>
+    <div class="prompt-box"><textarea class="textarea" id="prompt" dir="auto" maxlength="50000" aria-label="توضیح درخواست"
+      placeholder="${image ? "محصول، ترکیب‌بندی، نور، رنگ، بافت و سبک را توصیف کنید… (انگلیسی نتیجه بهتری می‌دهد)" : "محصول، بافت، حرکت، دوربین، نور و حس را توصیف کنید… (انگلیسی نتیجه بهتری می‌دهد)"}"></textarea>
+      <span class="prompt-count" id="pcount">۰</span></div>
+    <div class="ideas hidden" id="ideas">${IDEAS.map((i) => html`<button class="idea" data-prompt="${i.prompt}"><b>${i.label}</b><span class="ltr" style="display:block;text-align:left">${i.prompt}</span></button>`)}</div>
+  </div>
+  <div>
+    <div class="c-label"><span>${image ? "تصویر مرجع" : "تصویر شروع / مرجع"} <span class="muted">(اختیاری)</span></span>
+      <button class="btn xs ghost" id="refBtn">${icon("image", "sm")} افزودن</button></div>
+    <div class="stack s8 hidden" id="refBox">
+      ${!image ? html`<div class="chips" id="frameTabs">
+        <button class="chip" data-frame="reference">مرجع سبک</button><button class="chip" data-frame="first_frame">فریم اول</button><button class="chip" data-frame="last_frame">فریم آخر</button></div>` : ""}
+      <input class="input ltr" id="refUrl" placeholder="https://… (آدرس عمومی عکس)" aria-label="https://… (آدرس عمومی عکس)">
+      <p class="tiny muted" id="refNote"></p>
+    </div>
+  </div>
+  <div>
+    <div class="c-label"><span>تنظیمات خروجی</span><span class="badge" id="capBadge"></span></div>
+    <div class="settings-grid">
+      <label class="field"><span class="label">نسبت تصویر</span><select class="select sm" id="aspect"></select></label>
+      ${!image ? html`<label class="field"><span class="label">مدت</span><select class="select sm" id="duration"></select></label>`
+        : html`<label class="field"><span class="label">تعداد</span><select class="select sm" id="count"></select></label>`}
+      <label class="field"><span class="label">کیفیت / ابعاد</span><select class="select sm" id="resolution"></select></label>
+      ${image ? html`<label class="field"><span class="label">فرمت</span><select class="select sm" id="format"></select></label>
+        <label class="field"><span class="label">کیفیت رندر</span><select class="select sm" id="quality"></select></label>
+        <label class="field"><span class="label">پس‌زمینه</span><select class="select sm" id="background"></select></label>`
+        : html`<div class="field"><span class="label">صدا</span><label class="check small" style="height:38px"><span class="switch"><input type="checkbox" id="audio"><span></span></span><span id="audioText">صدای اصلی</span></label></div>`}
+    </div>
+  </div>
+  <details class="adv"><summary>${icon("sliders-horizontal", "sm")} پیشرفته</summary>
+    <div class="stack s12">
+      <label class="field"><span class="label">Seed (برای تکرارپذیری)</span><input class="input sm ltr" id="seed" inputmode="numeric" placeholder="خالی = تصادفی"></label>
+      <div class="field"><label class="label" for="provider">گزینه‌های ارائه‌دهنده (JSON)</label><textarea class="textarea ltr" id="provider" rows="3" placeholder='{"options": {}}' style="min-height:70px;font-family:ui-monospace,monospace;font-size:var(--fs-caption)"></textarea>
+        <div class="hint" id="passHint"></div></div>
+    </div></details>
+  <div class="gen-foot">
+    <div class="gen-meta"><span id="outCount"></span><span id="priceHint"></span></div>
+    <button class="btn primary lg block" id="generate"><span id="genLabel">بساز</span></button>
+    <div class="gen-meta"><span>هزینه این ماه: ${usd(M.config.month_spend) || "$0"}${M.config.monthly_limit_usd ? ` از ${usd(M.config.monthly_limit_usd)}` : ""}</span>
+      <a class="small" href="#/media/library">کتابخانه ←</a></div>
+  </div>`;
+}
+
+/** The model picker button's face: nothing loaded, nothing chosen, several (compare) or one model. */
+function pickerFace(mode, sel) {
+  const list = M.models[mode];
+  if (!list.length) return html`<span class="prov skeleton">··</span><span class="mt-copy"><strong>${M.loaded.has(mode) ? "مدلی برنگشت" : "در حال خواندن مدل‌ها…"}</strong><small>OpenRouter</small></span>${icon("chevron-down", "sm")}`;
+  if (!sel.length) return html`<span class="prov">?</span><span class="mt-copy"><strong>یک مدل انتخاب کنید</strong><small>${fa(list.length)} مدل در دسترس</small></span>${icon("chevron-down", "sm")}`;
+  if (sel.length > 1) return html`<span class="prov" style="--h:250">${fa(sel.length)}</span><span class="mt-copy"><strong>${fa(sel.length)} مدل برای مقایسه</strong><small>تنظیمات مشترک</small></span>${icon("chevron-down", "sm")}`;
+  return html`${provAvatar(sel[0].id)}<span class="mt-copy"><strong>${sel[0].name || sel[0].id}</strong><small>${sel[0].id}</small></span>${icon("chevron-down", "sm")}`;
+}
+
+function fill(composer, id, values, { current, preferred, label = (v) => v } = {}) {
+  const el = $(`#${id}`, composer);
+  if (!el) return;
+  const prev = current ?? el.value;
+  el.innerHTML = String(html`<option value="">پیش‌فرض مدل</option>${values.map((v) => html`<option value="${v}">${label(v)}</option>`)}`);
+  const vs = values.map(String);
+  el.value = vs.includes(String(prev)) ? String(prev) : preferred && vs.includes(String(preferred)) ? String(preferred) : vs[0] || "";
+  el.disabled = !values.length;
+}
+
+/** Image mode: fill the option lists with what every selected model supports. Returns what the models do not share. */
+function syncImage(composer, sel, saved, onPriced) {
+  const missing = [];
+  const ratios = commonEnum(sel, "aspect_ratio"), res = commonEnum(sel, "resolution");
+  fill(composer, "aspect", ratios, { current: saved.aspect, preferred: "1:1" });
+  fill(composer, "resolution", res.map((v) => `resolution:${v}`), { current: saved.resolution, preferred: res.includes("1K") ? "resolution:1K" : undefined, label: (v) => v.split(":")[1] });
+  const cr = commonRange(sel, "n");
+  const counts = [];
+  if (cr) for (let v = Math.max(1, cr.min); v <= Math.min(cr.max, MAX_IMAGES); v++) counts.push(String(v));
+  fill(composer, "count", counts, { current: saved.count, preferred: "1", label: (v) => `${fa(v)} تصویر` });
+  fill(composer, "format", commonEnum(sel, "output_format"), { current: saved.format, label: (v) => FORMAT[v] || v.toUpperCase() });
+  fill(composer, "quality", commonEnum(sel, "quality"), { current: saved.quality, label: (v) => QUALITY[v] || v });
+  fill(composer, "background", commonEnum(sel, "background"), { current: saved.background, label: (v) => BACKGROUND[v] || v });
+  const seedOk = sel.length && sel.every((m) => supports(m, "seed"));
+  $("#seed", composer).disabled = !seedOk;
+  const refs = commonRange(sel, "input_references");
+  const maxRefs = refs ? refs.max : 0;
+  $("#refBtn", composer).disabled = maxRefs < 1;
+  if (maxRefs < 1) { $("#refBox", composer).classList.add("hidden"); $("#refUrl", composer).value = ""; }
+  $("#refNote", composer).textContent = maxRefs >= 1 ? `همه مدل‌های انتخابی تصویر مرجع می‌پذیرند (تا ${fa(maxRefs)} عدد).` : "مدل‌های انتخابی تصویر مرجع نمی‌پذیرند.";
+  sel.forEach((m) => ensureImagePricing(m, onPriced));
+  if (sel.length > 1) { if (!ratios.length) missing.push("نسبت تصویر"); if (!res.length) missing.push("کیفیت"); }
+  $("#capBadge", composer).textContent = sel.length > 1 ? `اشتراک ${fa(sel.length)} مدل` : `${fa(ratios.length)} نسبت`;
+  return missing;
+}
+
+/** Video mode: the same for video models (durations, sizes, audio, first/last frame). */
+function syncVideo(composer, st, sel, saved, useSaved) {
+  const missing = [];
+  const ratios = common(sel, "supported_aspect_ratios");
+  const durations = common(sel, "supported_durations").sort((a, b) => Number(a) - Number(b));
+  const resOpts = [...common(sel, "supported_resolutions").map((v) => `resolution:${v}`), ...common(sel, "supported_sizes").map((v) => `size:${v}`)];
+  fill(composer, "aspect", ratios, { current: saved.aspect, preferred: "16:9" });
+  fill(composer, "duration", durations, { current: saved.duration, preferred: durations.includes("5") ? "5" : durations[0], label: (v) => `${fa(v)} ثانیه` });
+  fill(composer, "resolution", resOpts, { current: saved.resolution, preferred: resOpts.includes("resolution:720p") ? "resolution:720p" : resOpts[0], label: (v) => v.split(":")[1] });
+  const audioOk = sel.length && sel.every((m) => m.generate_audio === true);
+  const audio = $("#audio", composer);
+  audio.disabled = !audioOk;
+  audio.checked = audioOk && (useSaved ? saved.audio === true : audio.checked);   // audio is billed extra: off until asked
+  $("#audioText", composer).textContent = audioOk ? "صدای اصلی" : "پشتیبانی نمی‌شود";
+  const seedOk = sel.length && sel.every((m) => m.seed !== null && m.seed !== false && m.seed !== undefined);
+  $("#seed", composer).disabled = !seedOk;
+  $("#refBtn", composer).disabled = false;
+  const frames = common(sel, "supported_frame_images");
+  $$("#frameTabs [data-frame]", composer).forEach((b) => {
+    const ok = b.dataset.frame === "reference" || frames.includes(b.dataset.frame);
+    b.disabled = !ok;
+    b.classList.toggle("on", b.dataset.frame === st.imageMode);
+    b.setAttribute("aria-pressed", String(b.dataset.frame === st.imageMode));
+  });
+  if (st.imageMode !== "reference" && !frames.includes(st.imageMode)) {
+    st.imageMode = "reference";
+    $$("#frameTabs [data-frame]", composer).forEach((b) => { b.classList.toggle("on", b.dataset.frame === "reference"); b.setAttribute("aria-pressed", String(b.dataset.frame === "reference")); });
+  }
+  $("#refNote", composer).textContent = st.imageMode === "reference" ? "پشتیبانی از تصویر مرجع به ارائه‌دهنده بستگی دارد؛ OpenRouter بررسی می‌کند."
+    : `همه مدل‌های انتخابی ${st.imageMode === "first_frame" ? "فریم اول" : "فریم آخر"} را پشتیبانی می‌کنند.`;
+  if (sel.length > 1) { if (!ratios.length) missing.push("نسبت تصویر"); if (!durations.length) missing.push("مدت"); if (!resOpts.length) missing.push("کیفیت"); }
+  $("#capBadge", composer).textContent = sel.length > 1 ? `اشتراک ${fa(sel.length)} مدل` : `${fa(ratios.length)} نسبت`;
+  return missing;
+}
+
+/** The settings shown in the "start generating?" confirm sheet, as label → value. */
+function specRows(fields, mode) {
+  const ratio = fields.aspect_ratio || (fields.size ? "از ابعاد" : "پیش‌فرض");
+  const quality = fields.resolution || fields.size || "پیش‌فرض";
+  return mode === "image"
+    ? { "نسبت": ratio, "تعداد": fa(fields.n || 1), "کیفیت": quality, "فرمت": fields.output_format || "پیش‌فرض" }
+    : { "نسبت": ratio, "مدت": fields.duration ? `${fa(fields.duration)} ثانیه` : "پیش‌فرض", "کیفیت": quality, "صدا": fields.generate_audio ? "بله" : "خیر" };
+}
+
 export async function render(view, params, { setTitle, query }) {
   setTitle("استودیو محتوا", "ویدیو و تصویر تبلیغاتی برای محصولات آیکو");
   await loadConfig();
@@ -43,158 +191,40 @@ export async function render(view, params, { setTitle, query }) {
   // ------------------------------------------------------------ composer
   const models = () => M.models[st.mode];
   const selected = () => st.selection[st.mode].map((id) => models().find((m) => m.id === id)).filter(Boolean);
+  const face = () => pickerFace(st.mode, selected());
 
   function drawComposer() {
     if (!M.config.configured) {
       composer.innerHTML = String(html`<div class="stack s12">
         <h2>${icon("clapperboard")} استودیو هنوز وصل نیست</h2>
-        <p class="small muted" style="line-height:2">برای ساخت ویدیو و تصویر، کلید API سرویس OpenRouter لازم است. کلید فقط روی سرور نگه داشته می‌شود و هیچ‌وقت به مرورگر نمی‌رسد.</p>
+        <p class="small muted prose">برای ساخت ویدیو و تصویر، کلید API سرویس OpenRouter لازم است. کلید فقط روی سرور نگه داشته می‌شود و هیچ‌وقت به مرورگر نمی‌رسد.</p>
         ${isOwner() ? html`<a class="btn primary" href="#/settings/connections">${icon("key-round")} تنظیم کلید OpenRouter</a>` : html`<p class="small">از مدیر بخواهید کلید را در تنظیمات استودیو وارد کند.</p>`}
       </div>`);
       return;
     }
     if (!canCreate()) {
       composer.innerHTML = String(html`<div class="stack s12"><h2>${icon("eye")} فقط مشاهده</h2>
-        <p class="small muted" style="line-height:2">دسترسی شما به استودیو «فقط مشاهده» است؛ ساخت محتوا هزینه دارد و فقط «سازنده‌ها» می‌توانند. کتابخانه را ببینید.</p>
+        <p class="small muted prose">دسترسی شما به استودیو «فقط مشاهده» است؛ ساخت محتوا هزینه دارد و فقط «سازنده‌ها» می‌توانند. کتابخانه را ببینید.</p>
         <a class="btn soft" href="#/media/library">${icon("library")} کتابخانه</a></div>`);
       return;
     }
     const image = st.mode === "image";
-    composer.innerHTML = String(html`
-      <div class="seg" role="group" aria-label="نوع خروجی">
-        <button class="${!image ? "on" : ""}" data-mode="video">${icon("video", "sm")} ویدیو</button>
-        <button class="${image ? "on" : ""}" data-mode="image">${icon("image", "sm")} تصویر</button>
-      </div>
-      <div>
-        <div class="c-label"><span>مدل</span><label class="check small"><span class="switch" style="transform:scale(.8)"><input type="checkbox" id="compare" ${st.compare ? raw("checked") : ""}><span></span></span>مقایسه تا ۳ مدل</label></div>
-        <button class="model-trigger" id="pick">${pickerFace()}</button>
-        <div class="sel-models" id="selChips"></div>
-        <p class="small warn-ink mt8 hidden" id="compat"></p>
-      </div>
-      <div>
-        <div class="c-label"><label for="prompt">متن درخواست (پرامپت)</label><button class="btn xs ghost" id="ideasBtn">${icon("lightbulb", "sm")} ایده</button></div>
-        <div class="prompt-box"><textarea class="textarea" id="prompt" dir="auto" maxlength="50000"
-          placeholder="${image ? "محصول، ترکیب‌بندی، نور، رنگ، بافت و سبک را توصیف کنید… (انگلیسی نتیجه بهتری می‌دهد)" : "محصول، بافت، حرکت، دوربین، نور و حس را توصیف کنید… (انگلیسی نتیجه بهتری می‌دهد)"}"></textarea>
-          <span class="prompt-count" id="pcount">۰</span></div>
-        <div class="ideas hidden" id="ideas">${IDEAS.map((i) => html`<button class="idea" data-prompt="${i.prompt}"><b>${i.label}</b><span class="ltr" style="display:block;text-align:left">${i.prompt}</span></button>`)}</div>
-      </div>
-      <div>
-        <div class="c-label"><span>${image ? "تصویر مرجع" : "تصویر شروع / مرجع"} <span class="muted">(اختیاری)</span></span>
-          <button class="btn xs ghost" id="refBtn">${icon("image", "sm")} افزودن</button></div>
-        <div class="stack s8 hidden" id="refBox">
-          ${!image ? html`<div class="chips" id="frameTabs">
-            <button class="chip" data-frame="reference">مرجع سبک</button><button class="chip" data-frame="first_frame">فریم اول</button><button class="chip" data-frame="last_frame">فریم آخر</button></div>` : ""}
-          <input class="input ltr" id="refUrl" placeholder="https://… (آدرس عمومی عکس)">
-          <p class="tiny muted" id="refNote"></p>
-        </div>
-      </div>
-      <div>
-        <div class="c-label"><span>تنظیمات خروجی</span><span class="badge" id="capBadge"></span></div>
-        <div class="settings-grid">
-          <div class="field"><label>نسبت تصویر</label><select class="select sm" id="aspect"></select></div>
-          ${!image ? html`<div class="field"><label>مدت</label><select class="select sm" id="duration"></select></div>`
-            : html`<div class="field"><label>تعداد</label><select class="select sm" id="count"></select></div>`}
-          <div class="field"><label>کیفیت / ابعاد</label><select class="select sm" id="resolution"></select></div>
-          ${image ? html`<div class="field"><label>فرمت</label><select class="select sm" id="format"></select></div>
-            <div class="field"><label>کیفیت رندر</label><select class="select sm" id="quality"></select></div>
-            <div class="field"><label>پس‌زمینه</label><select class="select sm" id="background"></select></div>`
-            : html`<div class="field"><label>صدا</label><label class="check small" style="height:38px"><span class="switch"><input type="checkbox" id="audio"><span></span></span><span id="audioText">صدای اصلی</span></label></div>`}
-        </div>
-      </div>
-      <details class="adv"><summary>${icon("sliders-horizontal", "sm")} پیشرفته</summary>
-        <div class="stack s12">
-          <div class="field"><label>Seed (برای تکرارپذیری)</label><input class="input sm ltr" id="seed" inputmode="numeric" placeholder="خالی = تصادفی"></div>
-          <div class="field"><label>گزینه‌های ارائه‌دهنده (JSON)</label><textarea class="textarea ltr" id="provider" rows="3" placeholder='{"options": {}}' style="min-height:70px;font-family:ui-monospace,monospace;font-size:var(--fs-caption)"></textarea>
-            <div class="hint" id="passHint"></div></div>
-        </div></details>
-      <div class="gen-foot">
-        <div class="gen-meta"><span id="outCount"></span><span id="priceHint"></span></div>
-        <button class="btn primary lg block" id="generate"><span id="genLabel">بساز</span></button>
-        <div class="gen-meta"><span>هزینه این ماه: ${usd(M.config.month_spend) || "$0"}${M.config.monthly_limit_usd ? ` از ${usd(M.config.monthly_limit_usd)}` : ""}</span>
-          <a class="small" href="#/media/library">کتابخانه ←</a></div>
-      </div>`);
+    composer.innerHTML = String(composerHtml(image, st.compare, face()));
     const s = prefs()[st.mode] || {};
     if (s.prompt) $("#prompt", composer).value = s.prompt;
     syncCapabilities(true);
     updateFooter();
   }
 
-  function pickerFace() {
-    const sel = selected();
-    if (!models().length) return html`<span class="prov skeleton">··</span><span class="mt-copy"><strong>${M.loaded.has(st.mode) ? "مدلی برنگشت" : "در حال خواندن مدل‌ها…"}</strong><small>OpenRouter</small></span>${icon("chevron-down", "sm")}`;
-    if (!sel.length) return html`<span class="prov">?</span><span class="mt-copy"><strong>یک مدل انتخاب کنید</strong><small>${fa(models().length)} مدل در دسترس</small></span>${icon("chevron-down", "sm")}`;
-    if (sel.length > 1) return html`<span class="prov" style="--h:250">${fa(sel.length)}</span><span class="mt-copy"><strong>${fa(sel.length)} مدل برای مقایسه</strong><small>تنظیمات مشترک</small></span>${icon("chevron-down", "sm")}`;
-    return html`${provAvatar(sel[0].id)}<span class="mt-copy"><strong>${sel[0].name || sel[0].id}</strong><small>${sel[0].id}</small></span>${icon("chevron-down", "sm")}`;
-  }
-
-  function fill(id, values, { current, preferred, label = (v) => v } = {}) {
-    const el = $(`#${id}`, composer);
-    if (!el) return;
-    const prev = current ?? el.value;
-    el.innerHTML = String(html`<option value="">پیش‌فرض مدل</option>${values.map((v) => html`<option value="${v}">${label(v)}</option>`)}`);
-    const vs = values.map(String);
-    el.value = vs.includes(String(prev)) ? String(prev) : preferred && vs.includes(String(preferred)) ? String(preferred) : vs[0] || "";
-    el.disabled = !values.length;
-  }
-
   function syncCapabilities(useSaved = false) {
     const sel = selected();
     const saved = useSaved ? prefs()[st.mode] || {} : {};
-    $("#pick", composer).innerHTML = String(pickerFace());
+    $("#pick", composer).innerHTML = String(face());
     $("#selChips", composer).innerHTML = st.compare && sel.length > 1 ? String(html`${sel.map((m) => html`<span class="chip on" style="height:30px">${m.name || m.id}
       <button class="btn icon xs ghost" data-unsel="${m.id}" aria-label="حذف">${icon("x", "sm")}</button></span>`)}`) : "";
-    const missing = [];
-    if (st.mode === "image") {
-      const ratios = commonEnum(sel, "aspect_ratio"), res = commonEnum(sel, "resolution");
-      fill("aspect", ratios, { current: saved.aspect, preferred: "1:1" });
-      fill("resolution", res.map((v) => `resolution:${v}`), { current: saved.resolution, preferred: res.includes("1K") ? "resolution:1K" : undefined, label: (v) => v.split(":")[1] });
-      const cr = commonRange(sel, "n");
-      const counts = [];
-      if (cr) for (let v = Math.max(1, cr.min); v <= Math.min(cr.max, MAX_IMAGES); v++) counts.push(String(v));
-      fill("count", counts, { current: saved.count, preferred: "1", label: (v) => `${fa(v)} تصویر` });
-      fill("format", commonEnum(sel, "output_format"), { current: saved.format, label: (v) => FORMAT[v] || v.toUpperCase() });
-      fill("quality", commonEnum(sel, "quality"), { current: saved.quality, label: (v) => QUALITY[v] || v });
-      fill("background", commonEnum(sel, "background"), { current: saved.background, label: (v) => BACKGROUND[v] || v });
-      const seedOk = sel.length && sel.every((m) => supports(m, "seed"));
-      $("#seed", composer).disabled = !seedOk;
-      const refs = commonRange(sel, "input_references");
-      const maxRefs = refs ? refs.max : 0;
-      $("#refBtn", composer).disabled = maxRefs < 1;
-      if (maxRefs < 1) { $("#refBox", composer).classList.add("hidden"); $("#refUrl", composer).value = ""; }
-      $("#refNote", composer).textContent = maxRefs >= 1 ? `همه مدل‌های انتخابی تصویر مرجع می‌پذیرند (تا ${fa(maxRefs)} عدد).` : "مدل‌های انتخابی تصویر مرجع نمی‌پذیرند.";
-      sel.forEach((m) => ensureImagePricing(m, () => { $("#pick", composer).innerHTML = String(pickerFace()); updateFooter(); }));
-      if (sel.length > 1) { if (!ratios.length) missing.push("نسبت تصویر"); if (!res.length) missing.push("کیفیت"); }
-      $("#capBadge", composer).textContent = sel.length > 1 ? `اشتراک ${fa(sel.length)} مدل` : `${fa(ratios.length)} نسبت`;
-    } else {
-      const ratios = common(sel, "supported_aspect_ratios");
-      const durations = common(sel, "supported_durations").sort((a, b) => Number(a) - Number(b));
-      const resOpts = [...common(sel, "supported_resolutions").map((v) => `resolution:${v}`), ...common(sel, "supported_sizes").map((v) => `size:${v}`)];
-      fill("aspect", ratios, { current: saved.aspect, preferred: "16:9" });
-      fill("duration", durations, { current: saved.duration, preferred: durations.includes("5") ? "5" : durations[0], label: (v) => `${fa(v)} ثانیه` });
-      fill("resolution", resOpts, { current: saved.resolution, preferred: resOpts.includes("resolution:720p") ? "resolution:720p" : resOpts[0], label: (v) => v.split(":")[1] });
-      const audioOk = sel.length && sel.every((m) => m.generate_audio === true);
-      const audio = $("#audio", composer);
-      audio.disabled = !audioOk;
-      audio.checked = audioOk && (useSaved ? saved.audio === true : audio.checked);   // audio is billed extra: off until asked
-      $("#audioText", composer).textContent = audioOk ? "صدای اصلی" : "پشتیبانی نمی‌شود";
-      const seedOk = sel.length && sel.every((m) => m.seed !== null && m.seed !== false && m.seed !== undefined);
-      $("#seed", composer).disabled = !seedOk;
-      $("#refBtn", composer).disabled = false;
-      const frames = common(sel, "supported_frame_images");
-      $$("#frameTabs [data-frame]", composer).forEach((b) => {
-        const ok = b.dataset.frame === "reference" || frames.includes(b.dataset.frame);
-        b.disabled = !ok;
-        b.classList.toggle("on", b.dataset.frame === st.imageMode);
-      });
-      if (st.imageMode !== "reference" && !frames.includes(st.imageMode)) {
-        st.imageMode = "reference";
-        $$("#frameTabs [data-frame]", composer).forEach((b) => b.classList.toggle("on", b.dataset.frame === "reference"));
-      }
-      $("#refNote", composer).textContent = st.imageMode === "reference" ? "پشتیبانی از تصویر مرجع به ارائه‌دهنده بستگی دارد؛ OpenRouter بررسی می‌کند."
-        : `همه مدل‌های انتخابی ${st.imageMode === "first_frame" ? "فریم اول" : "فریم آخر"} را پشتیبانی می‌کنند.`;
-      if (sel.length > 1) { if (!ratios.length) missing.push("نسبت تصویر"); if (!durations.length) missing.push("مدت"); if (!resOpts.length) missing.push("کیفیت"); }
-      $("#capBadge", composer).textContent = sel.length > 1 ? `اشتراک ${fa(sel.length)} مدل` : `${fa(ratios.length)} نسبت`;
-    }
+    const missing = st.mode === "image"
+      ? syncImage(composer, sel, saved, () => { $("#pick", composer).innerHTML = String(face()); updateFooter(); })
+      : syncVideo(composer, st, sel, saved, useSaved);
     syncResolution();
     if ($("#seed", composer).disabled) $("#seed", composer).value = "";
     const pass = common(sel, "allowed_passthrough_parameters");
@@ -290,13 +320,13 @@ export async function render(view, params, { setTitle, query }) {
   function openPicker() {
     let term = "";
     const s = sheet({ title: st.compare ? `انتخاب تا ${fa(MAX_COMPARE)} مدل برای مقایسه` : "انتخاب مدل", size: "wide",
-      body: html`<div class="stack s12"><div class="input-wrap">${icon("search")}<input enterkeyhint="search" class="input" id="msearch" placeholder="جستجوی مدل… (مثلاً veo، kling، gpt-image)" autocomplete="off"></div>
+      body: html`<div class="stack s12"><div class="input-wrap">${icon("search")}<input enterkeyhint="search" class="input" id="msearch" placeholder="جستجوی مدل… (مثلاً veo، kling، gpt-image)" aria-label="جستجوی مدل… (مثلاً veo، kling، gpt-image)" autocomplete="off"></div>
         <div class="small muted" id="mcount"></div><div class="model-list" id="mlist"></div></div>`,
       foot: html`<button class="btn primary" data-close>${icon("check")} تأیید</button>` });
     const draw = () => {
       const list = models().filter((m) => `${m.name || ""} ${m.id} ${m.description || ""}`.toLowerCase().includes(term));
       s.root.querySelector("#mcount").textContent = `${fa(list.length)} مدل${st.compare ? `، ${fa(st.selection[st.mode].length)} از ${fa(MAX_COMPARE)} انتخاب شده` : ""}`;
-      s.root.querySelector("#mlist").innerHTML = list.length ? String(html`${list.map((m) => html`<button class="model-opt ${st.selection[st.mode].includes(m.id) ? "on" : ""}" data-model="${m.id}">
+      s.root.querySelector("#mlist").innerHTML = list.length ? String(html`${list.map((m) => html`<button class="model-opt ${st.selection[st.mode].includes(m.id) ? "on" : ""}" aria-pressed="${st.selection[st.mode].includes(m.id)}" data-model="${m.id}">
         ${provAvatar(m.id)}<span class="mo-copy"><strong>${m.name || m.id}</strong>
           <span class="model-tags"><span>${m.id.split("/")[0]}</span>${capabilityTags(m).map((t) => html`<span>${t}</span>`)}
             <span title="${describePricing(m, 20)}">${pricingEntries(m).length ? describePricing(m, 1) : "قیمت: —"}</span></span></span>
@@ -324,9 +354,7 @@ export async function render(view, params, { setTitle, query }) {
     const sel = selected();
     if (!sel.length) return toast("یک مدل انتخاب کنید", "error");
     const kind = st.mode === "image" ? "تصویر" : "ویدیو";
-    const rows = st.mode === "image"
-      ? { "نسبت": fields.aspect_ratio || (fields.size ? "از ابعاد" : "پیش‌فرض"), "تعداد": fa(fields.n || 1), "کیفیت": fields.resolution || fields.size || "پیش‌فرض", "فرمت": fields.output_format || "پیش‌فرض" }
-      : { "نسبت": fields.aspect_ratio || (fields.size ? "از ابعاد" : "پیش‌فرض"), "مدت": fields.duration ? `${fa(fields.duration)} ثانیه` : "پیش‌فرض", "کیفیت": fields.resolution || fields.size || "پیش‌فرض", "صدا": fields.generate_audio ? "بله" : "خیر" };
+    const rows = specRows(fields, st.mode);
     const s = sheet({
       title: "شروع ساخت؟",
       body: html`<div class="stack s12">
@@ -419,7 +447,9 @@ export async function render(view, params, { setTitle, query }) {
     persist();
   });
   composer.addEventListener("input", (e) => { if (e.target.id === "prompt") { updateFooter(); clearTimeout(composer._t); composer._t = setTimeout(persist, 400); } });
-  const onKey = (e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && canCreate()) { e.preventDefault(); confirmGenerate(); } };
+  const onKey = (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && canCreate() && !document.querySelector(".scrim.show")) { e.preventDefault(); confirmGenerate(); }
+  };
   document.addEventListener("keydown", onKey);
 
   // ------------------------------------------------------------ stage (results)

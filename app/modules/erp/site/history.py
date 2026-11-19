@@ -11,8 +11,9 @@ Steps (each safe to repeat; running twice changes nothing the second time):
 """
 import asyncio
 import logging
+import threading
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 from ....core import backup, config, jobs
 from .. import db, ledger, notify
@@ -36,25 +37,38 @@ def _set_state(**changes) -> None:
         notify.publish_after(con, {"type": "site_sync", "state": s})
 
 
+_start_lock = threading.Lock()      # start() runs in the thread pool: check-and-set must be one step
+_queued = False       # set before the job is spawned: two clicks in a row must not start two syncs
+
+
 def running() -> bool:
-    return client.sync_lock().locked()
+    return _queued or client.sync_lock().locked()
 
 
 def start(user: dict | None = None, *, recent_days: int | None = None) -> None:
     """Run in the background (the whole history can take a few minutes). `recent_days`: only orders changed in the
     last days (the nightly check), no snapshot needed."""
-    if running():
-        raise client.WooError("همگام‌سازی همین الان در حال اجراست")
-    if not client.configured():
-        raise client.WooError("اول در «تنظیمات ← اتصال‌ها» کلیدهای ووکامرس را وارد کنید")
-    if not recent_days:
-        _set_state(running=True, step="catalog", started_at=db.now(), error="", by=(user or {}).get("name") or "خودکار")
-    jobs.spawn(run(user, recent_days=recent_days), name="erp.site_history")
+    global _queued
+    with _start_lock:
+        if running():
+            raise client.WooError("همگام‌سازی همین الان در حال اجراست")
+        if not client.configured():
+            raise client.WooError("اول در «تنظیمات ← اتصال‌ها» کلیدهای ووکامرس را وارد کنید")
+        if not recent_days:
+            _set_state(running=True, step="catalog", started_at=db.now(), error="", by=(user or {}).get("name") or "خودکار")
+        _queued = True
+    try:
+        jobs.spawn(run(user, recent_days=recent_days), name="erp.site_history")
+    except Exception:
+        _queued = False
+        raise
 
 
 async def run(user: dict | None = None, *, recent_days: int | None = None) -> dict:
+    global _queued
     full = not recent_days
     async with client.sync_lock():
+        _queued = False
         try:
             if full:
                 _set_state(running=True, step="catalog")
@@ -64,7 +78,7 @@ async def run(user: dict | None = None, *, recent_days: int | None = None) -> di
             catalog = await client.fetch_catalog()
             if full:
                 _set_state(step="orders")
-            started = datetime.now(timezone.utc).replace(microsecond=0)
+            started = datetime.now(UTC).replace(microsecond=0)
             params = {"status": "any", "orderby": "date", "order": "asc", "_fields": client.ORDER_FIELDS}
             if not full:
                 params.update(modified_after=(started - timedelta(days=recent_days)).strftime("%Y-%m-%dT%H:%M:%S"),
@@ -141,9 +155,9 @@ def _pair_lines(sheet_items: list[dict], lines: list[dict]) -> list[tuple[int, t
 
     pairs, left, unpaired = [], list(lines), []
     for it in sorted(sheet_items, key=lambda i: -i["unit_price"]):
-        same = [l for l in left if l["qty"] == it["qty"] and price_ok(l["unit_price"], it["unit_price"])]
+        same = [ln for ln in left if ln["qty"] == it["qty"] and price_ok(ln["unit_price"], it["unit_price"])]
         pool = same or (left if len(left) == 1 and len(sheet_items) == 1 else [])
-        best = max(pool, key=lambda l: matching.score(it["name"], l["name"])) if pool else None
+        best = max(pool, key=lambda ln: matching.score(it["name"], ln["name"])) if pool else None
         if not best or (len(pool) > 1 and matching.score(it["name"], best["name"]) < 0.3):
             unpaired.append(it)
             continue
@@ -151,12 +165,12 @@ def _pair_lines(sheet_items: list[dict], lines: list[dict]) -> list[tuple[int, t
         left.remove(best)
     # "2× lipstick" in the sheet, one red + one pink on the site: compare with each site product as a whole
     groups: dict[int, list[dict]] = defaultdict(list)
-    for l in left:
-        groups[l["woo_id"]].append(l)
+    for ln in left:
+        groups[ln["woo_id"]].append(ln)
     for it in unpaired:
         for woo_id, ls in list(groups.items()):
-            if sum(l["qty"] for l in ls) == it["qty"] and all(price_ok(l["unit_price"], it["unit_price"]) for l in ls):
-                pairs.extend((it["product_id"], (l["woo_id"], l["variation_id"])) for l in ls)
+            if sum(ln["qty"] for ln in ls) == it["qty"] and all(price_ok(ln["unit_price"], it["unit_price"]) for ln in ls):
+                pairs.extend((it["product_id"], (ln["woo_id"], ln["variation_id"])) for ln in ls)
                 del groups[woo_id]
                 break
     return pairs
@@ -173,11 +187,11 @@ def link_from_orders(con, site_orders: list[dict], catalog: dict) -> int:
         if con.execute("SELECT 1 FROM sales WHERE woo_order_id = ?", (order.get("id"),)).fetchone():
             continue
         fig = orders.order_figures(order)
-        lines = [l for l in fig["lines"] if l["woo_id"] and not orders._map_line(con, l["woo_id"], l["variation_id"])]
+        lines = [ln for ln in fig["lines"] if ln["woo_id"] and not orders._map_line(con, ln["woo_id"], ln["variation_id"])]
         if not lines:
             continue
-        mapped = {m["id"] for l in fig["lines"] if l["woo_id"] for m in [orders._map_line(con, l["woo_id"], l["variation_id"])] if m}
-        amount = sum(l["line_total"] - l["discount"] for l in fig["lines"])
+        mapped = {m["id"] for ln in fig["lines"] if ln["woo_id"] for m in [orders._map_line(con, ln["woo_id"], ln["variation_id"])] if m}
+        amount = sum(ln["line_total"] - ln["discount"] for ln in fig["lines"])
         twin = matching.find_twin(con, (order.get("date_created") or db.today())[:10], mapped, amount, exclude=used)
         if not twin:
             continue

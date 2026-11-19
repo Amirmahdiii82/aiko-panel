@@ -5,16 +5,22 @@
   Snapshots older than BACKUP_KEEP_DAYS are removed.
 * On demand: owners can download a zip of all databases from the System page.
 * deploy.sh takes a snapshot before every release so a failed deploy can be rolled back with its data.
-* Off the server, every hour by default: a zip of every database is sent to a Telegram channel
+* Off the server, every hour by default: a zip of every database, keys/tokens/password hashes blanked, is sent to a
+  Telegram channel
   (Settings → Backups). Telegram is filtered in Iran, so this goes through the outbound proxy.
 """
+import asyncio
 import logging
+import json
 import shutil
+import sqlite3
 import tarfile
 import tempfile
 import zipfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+import httpx
 
 from . import activity, config, db, integrations, jalali
 
@@ -65,16 +71,53 @@ def daily_job() -> None:
     try:
         snapshot()
         prune()
-    except Exception:
+    except Exception as exc:
         log.exception("daily backup failed")
+        activity.record(None, "core", "backup", "⚠️ پشتیبان‌گیری روزانه ناموفق بود", f"{exc.__class__.__name__}: {exc}"[:300],
+                        level="danger", link="#/settings/backup", notify=True, bot=True)
 
 
-def databases_zip(name: str | None = None) -> Path:
-    """A zip of every database (no media files — they can be large), for download."""
+# Settings values blanked in the off-site copy, by setting name (applied to every database: the ERP keeps its own
+# `woo` row with the webhook secret). Everything else in a setting stays so a restore only needs the keys re-entered.
+SECRET_FIELDS = {"woo": ("key", "secret", "webhook_secret"), "notify": ("token",), "backup_telegram": ("token",),
+                 "drive": ("client_secret", "refresh_token", "oauth_state"), "openrouter": ("api_key",),
+                 "network": ("proxy_url",)}        # a proxy address can carry user:password
+
+
+def _strip_secrets(path: Path) -> None:
+    """Blank keys, tokens, password hashes and sessions in a snapshot COPY (never a live database)."""
+    con = sqlite3.connect(path)
+    try:
+        con.execute("PRAGMA journal_mode = DELETE")
+        con.execute("PRAGMA secure_delete = ON")
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "settings" in tables:
+            for key, fields in SECRET_FIELDS.items():
+                row = con.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+                if row and row[0]:
+                    value = json.loads(row[0])
+                    if isinstance(value, dict):
+                        value.update({f: "" for f in fields if f in value})
+                        con.execute("UPDATE settings SET value = ? WHERE key = ?",
+                                    (json.dumps(value, ensure_ascii=False), key))
+        if "users" in tables:
+            con.execute("UPDATE users SET password_hash = ''")
+        if "sessions" in tables:
+            con.execute("DELETE FROM sessions")
+        con.commit()
+        con.execute("VACUUM")                      # drop the freed pages that still hold the old values
+    finally:
+        con.close()
+
+
+def databases_zip(name: str | None = None, *, strip: bool = False) -> Path:
+    """A zip of every database (no media files — they can be large). `strip` blanks the secrets (off-site copy)."""
     tmp = Path(tempfile.mkdtemp())
     for database in db.registry.values():
         if database.path.exists():
             database.backup_to(tmp / f"{database.name}.db")
+            if strip:
+                _strip_secrets(tmp / f"{database.name}.db")
     out = tmp / (name or f"aiko-backup-{db.today()}.zip")
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for f in tmp.glob("*.db"):
@@ -150,17 +193,13 @@ def _parts(path: Path, size: int) -> list[Path]:
 async def send_to_channel(*, manual: bool = False) -> dict:
     """Zip every database and post it to the configured Telegram or Bale channel. Never raises: the outcome is saved
     and returned so the settings page can show it."""
-    import asyncio
-
-    import httpx
-
     s = channel_settings()
-    via, name = s["via"], MESSENGERS[s["via"]]
+    via, name, was_ok = s["via"], MESSENGERS[s["via"]], s.get("last_ok")
     token, chat_id = channel_token(s), str(s.get("chat_id") or "").strip()
     if not token or not chat_id:
         return {"ok": False, "error": f"توکن ربات {name} یا شناسه کانال تنظیم نشده"}
     stamp, label = _stamp()
-    zip_path = await asyncio.to_thread(databases_zip, f"aiko-db-{stamp}.zip")
+    zip_path = await asyncio.to_thread(lambda: databases_zip(f"aiko-db-{stamp}.zip", strip=True))
     size = zip_path.stat().st_size
     error = ""
     try:
@@ -171,6 +210,8 @@ async def send_to_channel(*, manual: bool = False) -> dict:
                 caption = (f"🗄 پشتیبان پنل آیکو — {label}\n{names}\nحجم: {size / 1048576:.2f} MB"
                            + (f"\nبخش {i} از {len(parts)} (برای بازکردن: cat {zip_path.name}.0* > {zip_path.name})"
                               if len(parts) > 1 else "")
+                           + "\n🔑 کلیدها، توکن‌ها و رمزها در این نسخه نیست؛ پس از بازیابی دوباره وارد کنید "
+                             "(رمز کاربران: python -m app set-password USER PASS)"
                            + ("\n(دستی)" if manual else ""))
                 with part.open("rb") as fh:
                     r = await client.post(activity.BOT_BASE[via].format(token=token) + "sendDocument",
@@ -192,8 +233,14 @@ async def send_to_channel(*, manual: bool = False) -> dict:
     _save_channel({"last_at": db.now(), "last_ok": ok, "last_error": error, "last_size": size})
     if ok:
         log.info("backup sent to %s (%s bytes)", via, size)
+        if was_ok is False:
+            activity.record(None, "core", "backup", f"✅ پشتیبان کانال {name} دوباره ارسال شد", "", level="success",
+                            link="#/settings/backup", notify=True, bot=True)
     else:
         log.warning("%s backup failed: %s", via, error)
+        if was_ok is not False and not manual:       # one alert per outage, not one per retry
+            activity.record(None, "core", "backup", f"⚠️ ارسال پشتیبان به کانال {name} ناموفق بود", error[:300],
+                            level="danger", link="#/settings/backup", notify=True, bot=True)
     return {"ok": ok, "error": error, "size": size}
 
 

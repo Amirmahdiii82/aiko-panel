@@ -1,29 +1,23 @@
 // Purchases (stock in): the list and each purchase. New purchases are entered on the quick-entry page (sell.js, «خرید کالا»).
-import { $, api, confirmBox, debounce, delegate, fa, html, icon, jdate, num, on, sheet, toast, toman } from "/static/js/kit.js";
-import { emptyState, receiptLink, thumb } from "/static/js/kit.js";
-import { periodChips, periodRange } from "/static/js/kit.js";
-import { bindReceiptBox, erp, receiptBox } from "../erp.js";
-
-const norm = (s) => String(s || "").replace(/ي/g, "ی").replace(/ك/g, "ک").replace(/‌/g, " ").toLowerCase();
+import { $, api, bindListFilters, confirmBox, delegate, drawerRoute, emptyState, fa, html, icon, jdate, listLoader, listToolbar, num, on, periodChips, periodRange,
+  receiptLink, sheet, thumb, toast, toman } from "/static/js/kit.js";
+import { bindReceiptBox, receiptBox } from "../erp.js";
 
 export async function render(view, params, { setTitle }) {
   setTitle("خریدها", "هر خرید موجودی را زیاد و میانگین قیمت تمام‌شده را به‌روز می‌کند");
   const f = { period: "3m", q: "" };
-  let rows = [];
   view.innerHTML = String(html`<div class="stack">
     <div class="card tight stack s12">
-      <div class="row">
-        <div class="input-wrap" style="flex:1;min-width:220px">${icon("search")}<input class="input" id="q" placeholder="کد، تأمین‌کننده یا نام کالا…"></div>
-        <button class="btn primary" id="new">${icon("plus")} ثبت خرید</button>
-      </div>
+      ${listToolbar({ placeholder: "کد، تأمین‌کننده یا نام کالا…", action: html`<button class="btn primary" id="new">${icon("plus")} ثبت خرید</button>` })}
       <div id="periods"></div>
     </div>
-    <section class="card" id="list"></section>
+    <section class="card" id="list"><div class="skeleton h120"></div></section>
   </div>`);
-  async function load() {
+  const drawPeriods = () => { $("#periods", view).innerHTML = String(periodChips(f.period)); };
+  const load = listLoader(view, () => {
     const r = periodRange(f.period);
-    rows = await api(`/api/erp/purchases?${new URLSearchParams({ start: r.start, end: r.end, q: f.q })}`, { quiet: true });
-    $("#periods", view).innerHTML = String(periodChips(f.period));
+    return api(`/api/erp/purchases?${new URLSearchParams({ start: r.start, end: r.end, q: f.q })}`, { quiet: true });
+  }, (rows) => {
     const done = rows.filter((x) => x.status === "done");
     const el = $("#list", view);
     if (!rows.length) {
@@ -34,34 +28,32 @@ export async function render(view, params, { setTitle }) {
       <span class="muted small">، ${fa(done.reduce((s, x) => s + (x.items_count || 0), 0))} عدد، ${toman(done.reduce((s, x) => s + x.total, 0))}</span></div>
       <div class="table-wrap"><table class="t responsive">
       <thead><tr><th>تاریخ</th><th>کد</th><th>تأمین‌کننده</th><th>اقلام</th><th class="n">مبلغ</th><th>پرداخت از</th><th></th></tr></thead>
-      <tbody>${rows.map((r) => html`<tr class="clickable ${r.status === "void" ? "void" : ""}" data-open="${r.id}">
+      <tbody>${rows.map((r) => html`<tr class="clickable ${r.status === "void" ? "void" : ""}" tabindex="0" data-open="${r.id}">
         <td class="nowrap">${jdate(r.date, { year: false })}</td><td class="small muted">${r.code}</td>
         <td><b>${r.supplier || "—"}</b></td>
         <td class="m-full small muted" style="max-width:340px"><div class="ellipsis">${fa(r.items_text || "")}</div></td>
         <td class="n bold">${num(r.total)}</td>
         <td class="small">${r.account_name || html`<span class="muted">جداگانه</span>`}</td>
         <td>${receiptLink(r.receipt)}</td></tr>`)}</tbody></table></div>`);
-  }
-  await load();
-  $("#q", view).addEventListener("input", debounce((e) => { f.q = e.target.value; load(); }, 300));
-  delegate(view, "click", "[data-period]", (e, el) => { f.period = el.dataset.period; load(); });
+  });
+  drawPeriods();
+  const stopSearch = bindListFilters(view, f, load, { onPeriod: drawPeriods });
   delegate(view, "click", "[data-open]", (e, el) => { if (!e.target.closest("a")) location.hash = `#/erp/purchases/${el.dataset.open}`; });
   $("#new", view).onclick = () => { location.hash = "#/erp/sell?mode=buy"; };
+  await load();
 
-  let drawer = null;
-  const openFromParams = (p) => {
-    if (drawer) { drawer.close(); drawer = null; }
+  const drawer = drawerRoute((p) => {
     if (p[0] === "new") location.replace("#/erp/sell?mode=buy");     // purchases are entered on the quick-entry page
-    else if (p[0]) drawer = openPurchase(Number(p[0]), load);
-  };
-  openFromParams(params);
+    else if (p[0]) return openPurchase(Number(p[0]), load);
+  });
+  drawer.onParams(params);
   const off = on("live:erp", (ev) => { if (ev.type === "refresh" && ev.scope === "purchases") load(); });
-  return { cleanup: () => { off(); drawer && drawer.close(); }, onParams: openFromParams };
+  return { cleanup: () => { stopSearch(); off(); drawer.close(); }, onParams: drawer.onParams };
 }
 
 function openPurchase(id, changed) {
   const s = sheet({ title: "خرید", side: true, body: '<div class="skeleton" style="height:240px"></div>',
-    onClose: () => { if (location.hash.startsWith("#/erp/purchases/")) history.replaceState(null, "", "#/erp/purchases"); } });
+    onClose: () => { if (location.hash.startsWith(`#/erp/purchases/${id}`)) history.replaceState(null, "", "#/erp/purchases"); } });
   const load = async () => {
     const { purchase: p, items, drive } = await api(`/api/erp/purchases/${id}`);
     s.root.querySelector(".sheet-head h2").textContent = `خرید ${p.code}`;

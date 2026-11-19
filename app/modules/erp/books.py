@@ -218,3 +218,16 @@ def apply_shipped() -> None:
             log.info("books applied: %s", report)
     except Exception:                                              # never keep the app from starting
         log.exception("applying the shipped books failed")
+
+
+def main() -> None:
+    """`python -m app.modules.erp.books`: apply the shipped books by hand (idempotent; no longer run at startup)."""
+    from app.core import config, modules
+    from app.main import init_storage
+    modules.load(config.MODULES)
+    init_storage()
+    apply_shipped()
+
+
+if __name__ == "__main__":
+    main()

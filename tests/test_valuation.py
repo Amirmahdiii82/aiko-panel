@@ -69,10 +69,10 @@ def test_a_write_off_is_an_expense_and_the_balance_sheet_still_balances(owner):
         bs = statements.balance_sheet(con, "2026-10-31")
     equity = {r["label"]: r["amount"] for r in bs["liabilities_equity"]}
     assets = {r["label"]: r["amount"] for r in bs["assets"]}
-    assert income["کسری و ضایعات انبار"] == -200_000 and income["سود (زیان) خالص"] == 0       # 300k - 100k - 2 x 100k
+    assert income["کسری و ضایعات انبار"] == -100_000 and income["سود (زیان) خالص"] == 100_000   # 300k - 100k - (2 lost - 1 found) x 100k
     assert equity["سود (زیان) انباشته"] == income["سود (زیان) خالص"]                           # P&L profit == balance-sheet profit
     assert assets["جمع دارایی‌ها"] == equity["جمع بدهی‌ها و حقوق صاحبان سرمایه"] == 1_100_000
-    assert equity["موجودی اولیه و اصلاحات انبار"] == 100_000       # only the unit that turned up: the loss is in profit
+    assert "موجودی اولیه و اصلاحات انبار" not in equity       # the found unit is netted in the shrinkage line
 
 
 def test_an_adjustment_that_only_takes_back_a_document_is_no_loss(owner):

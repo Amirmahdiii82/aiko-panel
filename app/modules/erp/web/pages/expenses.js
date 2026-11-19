@@ -1,7 +1,6 @@
 // Running costs (packaging, ads, hosting, ...) with receipt photos. Stock purchases belong in "خرید کالا".
-import { $, api, compact, confirmBox, debounce, delegate, fa, html, icon, jdate, num, on, sheet, toast, toman } from "/static/js/kit.js";
-import { barList, bindChoices, bindDates, bindMoney, bindUploads, choiceChips, dateField, emptyState, formData, moneyField, receiptLink, uploadField } from "/static/js/kit.js";
-import { periodChips, periodRange } from "/static/js/kit.js";
+import { $, api, barList, bindChoices, bindDates, bindListFilters, bindMoney, bindUploads, choiceChips, compact, confirmBox, dateField, delegate, drawerRoute, emptyState, fieldError, formData, html,
+  icon, jdate, listLoader, listToolbar, moneyField, num, on, periodChips, periodRange, receiptLink, sheet, toast, toman, uploadField } from "/static/js/kit.js";
 import { accountChoice, erp } from "../erp.js";
 
 export async function render(view, params, { setTitle }) {
@@ -10,22 +9,18 @@ export async function render(view, params, { setTitle }) {
   let rows = [];
   view.innerHTML = String(html`<div class="stack">
     <div class="card tight stack s12">
-      <div class="row">
-        <div class="input-wrap" style="flex:1;min-width:220px">${icon("search")}<input class="input" id="q" placeholder="شرح، دسته یا یادداشت…"></div>
-        <button class="btn primary" id="new">${icon("plus")} ثبت هزینه</button>
-      </div>
+      ${listToolbar({ placeholder: "شرح، دسته یا یادداشت…", action: html`<button class="btn primary" id="new">${icon("plus")} ثبت هزینه</button>` })}
       <div id="periods"></div>
     </div>
     <div class="grid side">
-      <section class="card" id="list"></section>
+      <section class="card" id="list"><div class="skeleton h120"></div></section>
       <section class="card" id="cats"></section>
     </div>
   </div>`);
-  async function load() {
+  const load = listLoader(view, () => {
     const r = periodRange(f.period);
-    rows = await api(`/api/erp/expenses?${new URLSearchParams({ start: r.start, end: r.end, q: f.q })}`, { quiet: true });
-    draw();
-  }
+    return api(`/api/erp/expenses?${new URLSearchParams({ start: r.start, end: r.end, q: f.q })}`, { quiet: true });
+  }, (data) => { rows = data; draw(); });
   function draw() {
     $("#periods", view).innerHTML = String(periodChips(f.period));
     const running = rows.filter((r) => !r.is_inventory);
@@ -45,12 +40,12 @@ export async function render(view, params, { setTitle }) {
       el.innerHTML = String(emptyState("receipt", "هزینه‌ای در این بازه نیست", "", html`<button class="btn primary mt8" data-new>${icon("plus")} ثبت هزینه</button>`));
       return;
     }
-    el.innerHTML = String(html`<div class="chips scroll" style="margin-bottom:12px">
-        <button class="chip ${!f.category ? "on" : ""}" data-cat="">همه</button>
-        ${cats.map(([c]) => html`<button class="chip ${f.category === c ? "on" : ""}" data-cat="${c}">${c}</button>`)}</div>
+    el.innerHTML = String(html`<div class="chips scroll" role="group" aria-label="دسته" style="margin-bottom:12px">
+        <button type="button" class="chip ${!f.category ? "on" : ""}" aria-pressed="${!f.category}" data-cat="">همه</button>
+        ${cats.map(([c]) => html`<button type="button" class="chip ${f.category === c ? "on" : ""}" aria-pressed="${f.category === c}" data-cat="${c}">${c}</button>`)}</div>
       <div class="table-wrap"><table class="t responsive">
       <thead><tr><th>تاریخ</th><th>دسته</th><th>شرح</th><th>پرداخت از</th><th class="n">مبلغ</th><th></th></tr></thead>
-      <tbody>${list.map((r) => html`<tr class="clickable" data-open="${r.id}">
+      <tbody>${list.map((r) => html`<tr class="clickable" tabindex="0" data-open="${r.id}">
         <td class="nowrap">${jdate(r.date, { year: false })}</td>
         <td><span class="badge ${r.is_inventory ? "info" : ""}">${r.category}</span></td>
         <td class="m-full small">${r.description || ""}${r.note ? html` <span class="muted">، <bdi>${r.note}</bdi></span>` : ""}</td>
@@ -58,25 +53,21 @@ export async function render(view, params, { setTitle }) {
         <td class="n bold">${num(r.amount)}</td>
         <td>${receiptLink(r.receipt)}</td></tr>`)}</tbody></table></div>`);
   }
-  await load();
-  $("#q", view).addEventListener("input", debounce((e) => { f.q = e.target.value; load(); }, 300));
-  delegate(view, "click", "[data-period]", (e, el) => { f.period = el.dataset.period; load(); });
+  $("#periods", view).innerHTML = String(periodChips(f.period));
+  const stopSearch = bindListFilters(view, f, load);
   delegate(view, "click", "[data-cat]", (e, el) => { f.category = el.dataset.cat; draw(); });
   delegate(view, "click", "[data-open]", (e, el) => { if (!e.target.closest("a")) location.hash = `#/erp/expenses/${el.dataset.open}`; });
   delegate(view, "click", "#new, [data-new]", () => { location.hash = "#/erp/expenses/new"; });
+  await load();
 
-  let drawer = null;
-  const openFromParams = (p) => {
-    if (drawer) { drawer.close(); drawer = null; }
-    if (p[0] === "new") drawer = openExpenseForm(null, load);
-    else if (p[0]) {
-      const row = rows.find((r) => r.id === Number(p[0]));
-      if (row) drawer = openExpenseForm(row, load);
-    }
-  };
-  openFromParams(params);
+  const drawer = drawerRoute((p) => {
+    if (p[0] === "new") return openExpenseForm(null, load);
+    const row = p[0] && rows.find((r) => r.id === Number(p[0]));
+    return row ? openExpenseForm(row, load) : null;
+  });
+  drawer.onParams(params);
   const off = on("live:erp", (ev) => { if (ev.type === "refresh" && ev.scope === "expenses") load(); });
-  return { cleanup: () => { off(); drawer && drawer.close(); }, onParams: openFromParams };
+  return { cleanup: () => { stopSearch(); off(); drawer.close(); }, onParams: drawer.onParams };
 }
 
 export function openExpenseForm(e = null, done) {
@@ -84,18 +75,19 @@ export function openExpenseForm(e = null, done) {
   const allCats = e && !cats.includes(e.category) ? [...cats, e.category] : cats;
   const s = sheet({
     title: e ? "ویرایش هزینه" : "ثبت هزینه",
-    onClose: () => { if (/^#\/expenses\/./.test(location.hash)) history.replaceState(null, "", "#/erp/expenses"); },
+    onClose: () => { if (location.hash.startsWith(`#/erp/expenses/${e?.id ?? "new"}`)) history.replaceState(null, "", "#/erp/expenses"); },
     body: html`<div class="stack s12" id="ef">
       ${moneyField({ name: "amount", label: "مبلغ", value: e?.amount || "", big: true, required: true, autofocus: !e })}
-      <div class="field"><label>دسته *</label>${choiceChips("category", allCats.map((c) => ({ value: c, label: c })), e?.category || "")}</div>
-      <div class="field"><label>شرح</label><input class="input" name="description" value="${e?.description || ""}" placeholder="مثلاً: ۱۰۰ عدد جعبه پستی"></div>
-      <div class="field"><label>از کدام حساب پرداخت شد؟</label>${accountChoice("account_id", e ? e.account_id : erp.me.user.account_id)}</div>
+      <div class="field"><span class="label">دسته *</span>${choiceChips("category", allCats.map((c) => ({ value: c, label: c })), e?.category || "", { label: "دسته" })}</div>
+      <label class="field"><span class="label">شرح</span><input class="input" name="description" value="${e?.description || ""}" placeholder="مثلاً: ۱۰۰ عدد جعبه پستی"></label>
+      <div class="field"><span class="label">از کدام حساب پرداخت شد؟</span>${accountChoice("account_id", e ? e.account_id : erp.me.user.account_id, { label: "حساب پرداخت" })}</div>
       <div class="form-grid">
         ${dateField({ name: "date", label: "تاریخ", value: e?.date || erp.me.today })}
         ${uploadField({ name: "receipt", value: e?.receipt || "" })}
       </div>
-      <div class="field"><label>یادداشت</label><input class="input" name="note" value="${e?.note || ""}"></div>
-      <label class="check small"><input type="checkbox" name="is_inventory" ${e?.is_inventory ? "checked" : ""}> این پول برای خرید کالای فروشی بوده (در سود و زیان حساب نمی‌شود)</label>
+      <label class="field"><span class="label">یادداشت</span><input class="input" name="note" value="${e?.note || ""}"></label>
+      <div class="field"><label class="check small"><span class="switch"><input type="checkbox" name="is_inventory" ${e?.is_inventory ? "checked" : ""}><span></span></span>این پول برای خرید کالای فروشی بوده</label>
+        <div class="hint">در سود و زیان حساب نمی‌شود</div></div>
       ${e?.sale_id ? html`<div class="callout">${icon("info")}<div>این پورسانت خودکار فروش است.</div></div>` : ""}
     </div>`,
     foot: html`<button class="btn primary" id="save">${icon("check")} ${e ? "ذخیره" : "ثبت هزینه"}</button><button class="btn ghost" data-close>انصراف</button>
@@ -105,8 +97,8 @@ export function openExpenseForm(e = null, done) {
   bindMoney(root); bindDates(root); bindChoices(root); bindUploads(root);
   root.querySelector("#save").onclick = async () => {
     const f = formData(root.querySelector("#ef"));
-    if (!f.amount) return toast("مبلغ را وارد کنید", "error");
-    if (!f.category) return toast("دسته را انتخاب کنید", "error");
+    if (!f.amount) return fieldError(root.querySelector('[name="amount"]'), "مبلغ را وارد کنید");
+    if (!f.category) return fieldError(root.querySelector('[data-choice="category"]'), "دسته را انتخاب کنید");
     const body = { ...f, account_id: Number(f.account_id) || null };
     const btn = root.querySelector("#save");
     btn.disabled = true;
@@ -127,4 +119,3 @@ export function openExpenseForm(e = null, done) {
   });
   return s;
 }
-export { fa };

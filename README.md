@@ -40,6 +40,7 @@ python -m app migrate                       # به‌روزرسانی طرح ه�
 python -m app set-password amir NEWPASS     # بازیابی رمز
 python -m app backup [DIR]                  # پشتیبان همین الان
 python -m app pricing crawl [site ...]      # بروزرسانی قیمت از خط فرمان
+python -m app.modules.erp.books             # ثبت دفترهای همراه برنامه (idempotent؛ دیگر هنگام راه‌اندازی اجرا نمی‌شود)
 ```
 
 تست‌ها: `.venv/bin/python -m pytest -q`

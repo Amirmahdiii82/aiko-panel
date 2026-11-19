@@ -1,6 +1,6 @@
 // Money: account balances, partner stakes and settlement, money held by sellers, capital and transfers.
-import { $, api, compact, confirmBox, delegate, fa, html, icon, jdate, num, on, sheet, toast, toman } from "/static/js/kit.js";
-import { avatar, bindChoices, bindDates, bindMoney, choiceChips, dateField, emptyState, formData, moneyField, selectOptions } from "/static/js/kit.js";
+import { $, api, avatar, bindChoices, bindDates, bindMoney, choiceChips, compact, confirmBox, dateField, delegate, emptyState, fa, formData, html, icon, jdate, moneyField,
+  num, on, selectOptions, sheet, toast, toman } from "/static/js/kit.js";
 import { accountOptions, erp, refreshMe } from "../erp.js";
 
 const KIND = { shop: "فروشگاه", partner: "شخصی شریک", agent: "نزد فروشنده" };
@@ -52,7 +52,7 @@ function page(d) {
         <div><h1>${icon("handshake")} تسویه شرکا</h1>
           <p class="muted small">هر شریک به اندازه سهمش باید در فروشگاه پول گذاشته باشد. اختلاف را با یک انتقال صاف کنید.</p></div>
       </div>
-      ${P.settlement.length ? P.settlement.map((m, i) => html`<div class="row mt16" style="gap:14px">
+      ${P.settlement.length ? P.settlement.map((m, i) => html`<div class="row mt16 gap14">
           <div class="row nowrap">${avatar(m.from_name)}<span class="bold">${m.from_name}</span>${icon("arrow-left")}${avatar(m.to_name)}<span class="bold">${m.to_name}</span></div>
           <div class="money-big">${num(m.amount)} <span class="small muted">تومان</span></div>
           <button class="btn primary" data-act="settle" data-i="${i}">${icon("check")} ثبت این تسویه</button>
@@ -79,7 +79,7 @@ function page(d) {
     </div>
 
     <details class="card tight"><summary class="bold" style="cursor:pointer">${icon("info", "sm")} این اعداد چطور حساب می‌شوند؟</summary>
-      <div class="small mt12" style="line-height:2">
+      <div class="small mt12 prose">
         <p>• <b>آورده خالص</b> هر شریک = پولی که به فروشگاه داده (آورده سرمایه + خرید و هزینه‌هایی که از کارت شخصی‌اش پرداخته) منهای پولی از فروشگاه که دست اوست (فروش‌هایی که پولش به کارت او واریز شده، برداشت‌ها).</p>
         <p>• <b>سهم منصفانه</b> = جمع آورده همه شرکا × درصد سهم هر شریک.</p>
         <p>• اختلاف این دو می‌گوید چه کسی باید به چه کسی پول بدهد. با «ثبت این تسویه» یک انتقال از کارت بدهکار به کارت طلبکار ثبت می‌شود و حساب صفر می‌شود.</p>
@@ -95,9 +95,8 @@ function page(d) {
           <button class="btn sm ghost" data-act="new-account">${icon("plus", "sm")} حساب جدید</button>
         </div>
         <p>مانده هر حساب = دریافتی‌ها − پرداختی‌ها. مانده منفی کارت شخصی یعنی آن شریک از جیب خودش برای فروشگاه خرج کرده.</p></div>
-      <div class="grid g3" style="gap:14px">
+      <div class="grid g3 gap14">
         ${shopAccs.map((a) => html`<div class="kpi" data-account="${a.id}" style="cursor:pointer;min-height:110px">
-          <span class="k-icon">${icon(a.kind === "partner" ? "credit-card" : "landmark")}</span>
           <div class="k-label">${a.name}</div>
           <div class="k-value num ${a.balance < 0 ? "bad-ink" : ""}">${compact(a.balance)}<span class="k-unit">تومان</span></div>
           <div class="k-foot">${KIND[a.kind]}، ${fa(a.n)} گردش</div></div>`)}
@@ -107,7 +106,7 @@ function page(d) {
     <section class="card">
       <div class="card-head"><h2>${icon("users")} پول نزد فروشنده‌ها و دوستان</h2>
         <p>وقتی دوستی از طرف شما می‌فروشد، پول تا وقتی تحویل ندهد اینجا می‌ماند (پورسانت او کم شده).</p></div>
-      ${agents.length ? html`<div class="list">${agents.map((a) => html`<div class="list-item clickable" data-account="${a.id}">
+      ${agents.length ? html`<div class="list">${agents.map((a) => html`<div class="list-item clickable" tabindex="0" data-account="${a.id}">
           ${avatar(a.user_name || a.name)}<div class="grow"><div class="title">${a.user_name || a.name}</div><div class="sub">${fa(a.n)} گردش</div></div>
           <span class="stack s8" style="align-items:flex-end;gap:0"><b class="num ${a.balance > 0 ? "warn-ink" : ""}">${num(Math.abs(a.balance))}</b>
             <span class="tiny muted">${a.balance > 0 ? "باید تحویل بدهد" : a.balance < 0 ? "فروشگاه به او بدهکار است" : "تسویه"}</span></span>
@@ -150,10 +149,10 @@ function openTransfer({ from_account = "", to_account = "", amount = "", kind = 
     body: html`<div class="stack s12" id="tf">
       ${moneyField({ name: "amount", label: "مبلغ", value: amount, big: true })}
       <div class="form-grid">
-        <div class="field"><label>از حساب</label><select class="select" name="from_account">${accountOptions(from_account, { includeEmpty: "انتخاب کنید" })}</select></div>
-        <div class="field"><label>به حساب</label><select class="select" name="to_account">${accountOptions(to_account, { includeEmpty: "انتخاب کنید" })}</select></div>
+        <label class="field"><span class="label">از حساب</span><select class="select" name="from_account">${accountOptions(from_account, { includeEmpty: "انتخاب کنید" })}</select></label>
+        <label class="field"><span class="label">به حساب</span><select class="select" name="to_account">${accountOptions(to_account, { includeEmpty: "انتخاب کنید" })}</select></label>
         ${dateField({ name: "date", label: "تاریخ", value: erp.me.today })}
-        <div class="field"><label>یادداشت</label><input class="input" name="note" value="${note}"></div>
+        <label class="field"><span class="label">یادداشت</span><input class="input" name="note" value="${note}"></label>
       </div>
       <input type="hidden" name="kind" value="${kind}">
     </div>`,
@@ -174,13 +173,13 @@ function openCapital(kind, done) {
   const s = sheet({
     title: kind === "in" ? "آورده سرمایه" : "برداشت شریک",
     body: html`<div class="stack s12" id="cf">
-      <div class="field"><label>شریک</label>${choiceChips("partner_id", partners.map((p) => ({ value: p.id, label: p.name })), erp.me.user.partner_id || partners[0]?.id)}</div>
+      <div class="field"><span class="label">شریک</span>${choiceChips("partner_id", partners.map((p) => ({ value: p.id, label: p.name })), erp.me.user.partner_id || partners[0]?.id, { label: "شریک" })}</div>
       ${moneyField({ name: "amount", label: "مبلغ", big: true })}
       <div class="form-grid">
-        <div class="field"><label>${kind === "in" ? "به کدام حساب واریز شد؟" : "از کدام حساب برداشت شد؟"}</label>
-          <select class="select" name="account_id">${accountOptions(kind === "in" ? 4 : "", { includeEmpty: "—", kinds: ["shop"] })}</select></div>
+        <label class="field"><span class="label">${kind === "in" ? "به کدام حساب واریز شد؟" : "از کدام حساب برداشت شد؟"}</span>
+          <select class="select" name="account_id">${accountOptions(kind === "in" ? 4 : "", { includeEmpty: "—", kinds: ["shop"] })}</select></label>
         ${dateField({ name: "date", label: "تاریخ", value: erp.me.today })}
-        <div class="field full"><label>یادداشت</label><input class="input" name="note"></div>
+        <label class="field full"><span class="label">یادداشت</span><input class="input" name="note"></label>
       </div>
       <div class="callout">${icon("info")}<div>${kind === "in"
         ? "آورده یعنی پولی که شریک از جیب خودش به حساب فروشگاه ریخته. خرج‌هایی که مستقیم از کارت شخصی شده‌اند را لازم نیست اینجا ثبت کنید؛ همان هزینه/خرید کافی است."
@@ -203,10 +202,10 @@ export function openAccount(acc, done) {
   const s = sheet({
     title: acc ? `ویرایش «${acc.name}»` : "حساب جدید",
     body: html`<div class="stack s12" id="af">
-      <div class="field"><label>نام حساب</label><input class="input" name="name" value="${acc?.name || ""}" placeholder="مثلاً: کارت بانک ملت امیر"></div>
-      ${acc?.kind === "agent" ? "" : html`<div class="field"><label>نوع</label>${choiceChips("kind", [{ value: "shop", label: "حساب فروشگاه" }, { value: "partner", label: "کارت شخصی شریک" }], acc?.kind || "shop")}</div>
-      <div class="field"><label>صاحب کارت (برای کارت شخصی)</label><select class="select" name="partner_id">${selectOptions(erp.me.partners.map((p) => ({ value: p.id, label: p.name })), acc?.partner_id, "—")}</select></div>`}
-      <div class="field"><label>توضیح</label><input class="input" name="note" value="${acc?.note || ""}"></div>
+      <label class="field"><span class="label">نام حساب</span><input class="input" name="name" value="${acc?.name || ""}" placeholder="مثلاً: کارت بانک ملت امیر"></label>
+      ${acc?.kind === "agent" ? "" : html`<div class="field"><span class="label">نوع</span>${choiceChips("kind", [{ value: "shop", label: "حساب فروشگاه" }, { value: "partner", label: "کارت شخصی شریک" }], acc?.kind || "shop", { label: "نوع حساب" })}</div>
+      <label class="field"><span class="label">صاحب کارت (برای کارت شخصی)</span><select class="select" name="partner_id">${selectOptions(erp.me.partners.map((p) => ({ value: p.id, label: p.name })), acc?.partner_id, "—")}</select></label>`}
+      <label class="field"><span class="label">توضیح</span><input class="input" name="note" value="${acc?.note || ""}"></label>
       ${acc ? html`<label class="check"><span class="switch"><input type="checkbox" name="active" ${acc.active ? "checked" : ""}><span></span></span>فعال</label>` : ""}
     </div>`,
     foot: html`<button class="btn primary" id="save">${icon("check")} ذخیره</button><button class="btn ghost" data-close>انصراف</button>`,
@@ -224,7 +223,7 @@ export function openAccount(acc, done) {
 }
 
 async function openStatement(acc, done) {
-  const s = sheet({ title: acc.name, side: true, body: '<div class="skeleton" style="height:300px"></div>',
+  const s = sheet({ title: acc.name, side: true, body: '<div class="skeleton h300"></div>',
     foot: html`<button class="btn sm ghost" id="edit">${icon("pencil", "sm")} ویرایش حساب</button>` });
   s.root.querySelector("#edit").onclick = () => { s.close(); openAccount(acc, done); };
   const rows = await api(`/api/erp/accounts/${acc.id}/flows`);

@@ -83,6 +83,11 @@ export function delegate(root, type, selector, fn) {
   root.addEventListener(type, handler);
   return () => root.removeEventListener(type, handler);
 }
+// Clickable rows and items are pointer targets by markup (.clickable plus tabindex="0"): Enter and Space activate
+// them like a click, so every page's delegated click handler also serves the keyboard.
+delegate(document, "keydown", ".clickable[tabindex]", (e, el) => {
+  if ((e.key === "Enter" || e.key === " ") && e.target === el) { e.preventDefault(); el.click(); }
+});
 export function icon(name, cls = "") {
   return raw(`<svg class="i ${cls}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`);
 }
@@ -95,7 +100,6 @@ const FA_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
 export const fa = (v) => (typeof v === "number" && Number.isInteger(v) && Math.abs(v) >= 10000 ? nf.format(v)
   : String(v ?? "").replace(/\d/g, (d) => FA_DIGITS[d]));
 export const num = (n) => nf.format(Math.round(Number(n) || 0));
-export const money = (n) => num(n);
 export const toman = (n) => `${num(n)} تومان`;
 export function compact(n) {
   n = Math.round(Number(n) || 0);
@@ -120,11 +124,6 @@ export function jdate(iso, { year = true, weekday = false } = {}) {
   const [y, m, d] = isoToJ(iso);
   const wd = weekday ? new Intl.DateTimeFormat("fa-IR", { weekday: "long" }).format(new Date(iso.slice(0, 10) + "T12:00:00")) + " " : "";
   return `${wd}${fa(d)} ${MONTHS[m - 1]}${year ? " " + fa(y) : ""}`;
-}
-export function jdateNum(iso) {
-  if (!iso) return "";
-  const [y, m, d] = isoToJ(iso);
-  return fa(`${y}/${String(m).padStart(2, "0")}/${String(d).padStart(2, "0")}`);
 }
 export function ago(ts) {
   if (!ts) return "";
@@ -195,7 +194,7 @@ function flipToasts(box, mutate) {
 }
 
 const MAX_TOASTS = 3;
-export function toast(message, type = "success", { action, timeout = 4200 } = {}) {
+export function toast(message, type = "success", { action, timeout = type === "error" ? 8000 : 4200 } = {}) {   // an error says why: it stays long enough to read
   const box = document.getElementById("toasts");
   const el = document.createElement("div");
   el.className = `toast ${type}`;
@@ -335,7 +334,7 @@ export function confirmBox(message, { okText = "بله", danger = false, title =
     let done = false;
     const s = sheet({
       title,
-      body: html`<p style="line-height:1.9">${message}</p>${input ? html`<div class="field mt16"><label>${input}</label><input class="input" id="cb-input"></div>` : ""}`,
+      body: html`<p style="line-height:1.9">${message}</p>${input ? html`<label class="field mt16"><span class="label">${input}</span><input class="input" id="cb-input"></label>` : ""}`,
       foot: html`<button class="btn ${danger ? "danger" : "primary"}" id="cb-ok">${okText}</button><button class="btn ghost" data-close>انصراف</button>`,
       onClose: () => { if (!done) resolve(false); },
     });
@@ -392,6 +391,21 @@ export function debounce(fn, ms = 250) {
   let t;
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
 }
+/** Stale-response guard: `const fresh = next(); const data = await api(…); if (!fresh()) return;` is false once a newer
+ *  `next()` was taken, so a slow old response never draws over a newer one. */
+export function sequence() {
+  let n = 0;
+  return () => { const id = ++n; return () => id === n; };
+}
+/** Persian search normalizer: Arabic ي/ك to ی/ک, ZWNJ to a space, lower case. */
+export const normFa = (s) => String(s || "").replace(/ي/g, "ی").replace(/ك/g, "ک").replace(/\u200c/g, " ").toLowerCase();
+/** The drawer a page opens from its route (#/erp/sales/12): opening another closes the previous one. `open(params)`
+ *  returns the sheet (or nothing); `onParams` is the page's route hook, `close()` its cleanup. */
+export function drawerRoute(open) {
+  let drawer = null;
+  const close = () => { drawer && drawer.close(); drawer = null; };
+  return { close, onParams: (p) => { close(); drawer = open(p) || null; } };
+}
 export function storage(key, value) {
   try {
     if (value === undefined) return JSON.parse(localStorage.getItem("aiko-" + key) || "null");
@@ -431,7 +445,6 @@ export function toggleTheme(from) {
 export const isOwner = () => !!(state.me && state.me.user.is_admin);
 /** The user's role in a module ("admin", "seller", "editor", ...) or undefined without access. */
 export const moduleRole = (id) => state.me && state.me.user.modules[id];
-export const hasModule = (id) => moduleRole(id) !== undefined;
 /** Does this person get the module's section in Settings? The module ships a settings page and the server says this
  *  person may change it (Module.settings_role: owners always). `m` is a state.registry entry. */
 export const moduleSettingsAllowed = (m) => !!(m?.def?.settings && m.info.settings);

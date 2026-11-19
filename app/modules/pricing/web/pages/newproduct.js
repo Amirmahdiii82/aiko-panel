@@ -13,11 +13,11 @@ export async function render(view, params, { setTitle }) {
     const data = await api("/api/pricing/newproducts");
     view.innerHTML = String(html`<div class="stack pricing">
       ${canEdit() ? html`<form class="card" id="npForm">
-        <div class="form-grid" style="grid-template-columns:2fr 1fr 1fr 110px auto;align-items:end" id="npGrid">
-          <div class="field"><label>نام محصول *</label><input class="input" name="name" required placeholder="مثلاً: رژگونه استیکی شیگلم"></div>
-          <div class="field"><label>برند</label><input class="input" name="brand" placeholder="مثلاً: SHEGLAM"></div>
-          <div class="field"><label>قیمت خرید شما (تومان)</label><input class="input money" name="cost" inputmode="numeric" placeholder="اختیاری"></div>
-          <div class="field"><label>حداقل سود ٪</label><input class="input" name="margin" inputmode="numeric" value="۲۵"></div>
+        <div class="form-grid np-grid" id="npGrid">
+          <label class="field"><span class="label">نام محصول *</span><input class="input" name="name" required placeholder="مثلاً: رژگونه استیکی شیگلم"></label>
+          <label class="field"><span class="label">برند</span><input class="input" name="brand" placeholder="مثلاً: SHEGLAM"></label>
+          <label class="field"><span class="label">قیمت خرید شما (تومان)</span><input class="input money" name="cost" inputmode="numeric" placeholder="اختیاری"></label>
+          <label class="field"><span class="label">حداقل سود ٪</span><input class="input" name="margin" inputmode="numeric" value="۲۵"></label>
           <button class="btn primary" type="submit" id="npSubmit">${icon("search", "sm")} بررسی بازار</button>
         </div>
         <p class="small muted mt12">نکته: نام انگلیسی مدل را هم بنویسید (مثل «Buttery Bliss») تا دقیق‌تر پیدا شود. جستجو در همه رقبا حدود نیم تا دو دقیقه طول می‌کشد.</p>
@@ -26,7 +26,7 @@ export async function render(view, params, { setTitle }) {
         <div class="table-wrap">${data.items.length ? html`<table class="t"><thead><tr><th>محصول</th><th class="n">سایت‌ها</th><th class="n">ارزان‌ترین</th><th class="n">میانه بازار</th><th class="n">قیمت پیشنهادی</th><th>آخرین بررسی</th></tr></thead><tbody>
           ${data.items.map((r) => {
             const sm = r.summary, rec = sm.strategies.find((x) => x.key === sm.recommended);
-            return html`<tr class="clickable" data-np="${r.id}"><td><b>${r.name}</b>${r.brand ? html`<div class="small muted">${r.brand}</div>` : ""}</td>
+            return html`<tr class="clickable" tabindex="0" data-np="${r.id}"><td><b>${r.name}</b>${r.brand ? html`<div class="small muted">${r.brand}</div>` : ""}</td>
               <td class="n">${r.status === "running" ? html`<span class="badge info"><span class="spin"></span> در حال جستجو</span>` : n(sm.n_sites)}</td>
               <td class="n">${n(sm.min)}${sm.cheapest_site ? html`<div class="small muted">${siteName(sm.cheapest_site)}</div>` : ""}</td>
               <td class="n">${n(sm.median)}</td>
@@ -79,10 +79,10 @@ export async function render(view, params, { setTitle }) {
       <div class="row"><a class="btn sm ghost" href="#/pricing/new">${icon("arrow-right", "sm")} همه محصولات جدید</a><span class="spacer"></span>
         ${edit ? html`<button class="btn sm soft" id="npRefresh" ${running ? raw("disabled") : ""}>${icon("refresh-cw", "sm")} بررسی دوباره</button>
         <button class="btn sm danger" id="npDelete">${icon("trash-2", "sm")} حذف</button>` : ""}</div>
-      ${edit ? html`<section class="card tight"><div class="form-grid" style="grid-template-columns:1fr 110px 2fr auto;align-items:end" id="npEdit">
-        <div class="field"><label>قیمت خرید (تومان)</label><input class="input money" id="npCost" inputmode="numeric" value="${d.cost ?? ""}" placeholder="برای محاسبه سود"></div>
-        <div class="field"><label>حداقل سود ٪</label><input class="input" id="npMargin" inputmode="numeric" value="${d.target_margin ?? 25}"></div>
-        <div class="field"><label>عبارت جستجو (اختیاری)</label><input class="input" id="npQuery" value="${d.search_query || ""}" placeholder="خالی = خودکار از نام محصول"></div>
+      ${edit ? html`<section class="card tight"><div class="form-grid np-edit" id="npEdit">
+        <label class="field"><span class="label">قیمت خرید (تومان)</span><input class="input money" id="npCost" inputmode="numeric" value="${d.cost ?? ""}" placeholder="برای محاسبه سود"></label>
+        <label class="field"><span class="label">حداقل سود ٪</span><input class="input" id="npMargin" inputmode="numeric" value="${d.target_margin ?? 25}"></label>
+        <label class="field"><span class="label">عبارت جستجو (اختیاری)</span><input class="input" id="npQuery" value="${d.search_query || ""}" placeholder="خالی = خودکار از نام محصول"></label>
         <button class="btn soft" id="npSave">ذخیره</button></div>
         <div class="offer-meta mt12">${Object.entries(d.site_status || {}).map(([k, st]) => html`<span title="${st.error || ""}">${siteName(k)}: ${siteBadge(st)}</span>`)}</div></section>` : ""}
       ${advice}
@@ -143,7 +143,7 @@ function npRow(l, on, edit) {
   const sellers = l.extra?.sellers;
   return html`<div class="offer np">
     <input type="checkbox" class="cbx" data-np-key="${`${l.site}:${l.external_id}`}" ${on ? raw("checked") : ""} ${edit ? "" : raw("disabled")} aria-label="در محاسبه">
-    <div style="min-width:0">
+    <div class="min0">
       <div class="offer-title"><a href="${safeUrl(l.url)}" target="_blank" rel="noopener">${l.title} ↗</a></div>
       <div class="offer-meta">${l.seller ? html`<span>فروشنده: ${l.seller}</span>` : ""}
         ${l.extra?.shops > 1 ? html`<span>${n(l.extra.shops)} فروشگاه در ترب</span>` : ""}

@@ -44,7 +44,7 @@ export async function render(view, params, { setTitle }) {
       <aside class="card settings-nav"><nav class="nav" aria-label="بخش‌های تنظیمات">${all.map((t) => t.group
         ? html`<div class="nav-label">${t.group}</div>`
         : html`<a href="#/settings/${t.key}" class="${t.key === tab ? "on" : ""}">${icon(t.ico)}<span>${t.label}</span></a>`)}</nav></aside>
-      <div class="settings-body" id="tab"><div class="skeleton" style="height:300px"></div></div></div>`);
+      <div class="settings-body" id="tab"><div class="skeleton h300"></div></div></div>`);
     view.querySelector(".settings-nav a.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
     const el = $("#tab", view);
     if (tab === "setup") await setupCard(el);

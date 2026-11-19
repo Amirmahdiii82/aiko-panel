@@ -16,14 +16,14 @@ export async function render(view, params, { setTitle }) {
         <div class="chips" id="times">${times.length ? times.map((t) => html`<span class="chip on">${fa(t)}
             ${edit ? html`<button type="button" class="btn icon xs ghost" style="color:inherit" data-del="${t}" aria-label="حذف ${t}">${icon("x", "sm")}</button>` : ""}</span>`)
           : html`<span class="small muted">خاموش — قیمت‌ها فقط با دکمه «بروزرسانی» تازه می‌شوند.</span>`}</div>
-        ${edit ? html`<form class="row mt16" id="add"><input class="input sm ltr" name="t" placeholder="09:00" style="width:110px" inputmode="numeric" maxlength="5">
+        ${edit ? html`<form class="row mt16" id="add"><input class="input sm ltr" name="t" placeholder="09:00" aria-label="ساعت بروزرسانی" style="width:110px" inputmode="numeric" maxlength="5">
           <button class="btn sm soft" type="submit">${icon("plus", "sm")} افزودن ساعت</button>
           <span class="spacer"></span><button class="btn sm primary" type="button" id="save">${icon("check", "sm")} ذخیره</button></form>` : ""}
         <p class="small muted mt12">${meta.next_run ? `اجرای بعدی: ${faDate(meta.next_run)}` : "اجرای خودکاری برنامه‌ریزی نشده."}</p>
       </section>
       <section class="card">
         <div class="card-head"><h2>${icon("store")} رقبا</h2></div>
-        <p class="small" style="line-height:2">اینکه قیمت کدام سایت‌ها خوانده شود و کدام‌ها در شاخص و پیشنهادها حساب شوند، و نتیجه آخرین اجرای هر سایت، در صفحه «رقبا» است.</p>
+        <p class="small prose">اینکه قیمت کدام سایت‌ها خوانده شود و کدام‌ها در شاخص و پیشنهادها حساب شوند، و نتیجه آخرین اجرای هر سایت، در صفحه «رقبا» است.</p>
         <a class="btn sm soft mt12" href="#/pricing/sites">${icon("store", "sm")} صفحه رقبا</a>
       </section>
     </div>`);

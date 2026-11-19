@@ -30,3 +30,17 @@
 2. `/break-ui` on any new data-heavy component (long names, empty lists, huge counts)
 3. `/better-accessibility` on forms and dialogs
 4. `/web-design-guidelines` as the last pass
+
+## Code rules
+
+- Layers: router → `deps` / `queries` / `ledger`. No SQL in routers; the ledger is the only writer of stock and
+  average cost. Map of the code: `ARCHITECTURE.md`.
+- Input: Pydantic models for simple id/number bodies, `Annotated[dict, Body()]` otherwise. Malformed input is 422
+  through the shared validation handler in `app/main.py`.
+- Tests first for bug fixes; characterisation tests must stay green for refactors.
+- Migrations are append-only: never edit an existing `NNNN_*` file (they have run in production).
+- Deploy: a push to `main` whose commit message contains `#deploy` deploys straight to production
+  (`.github/workflows/deploy.yml` → `deploy/webhook.py` → `deploy/deploy.sh`). Never put `#deploy` in a commit
+  message unless the owner explicitly asks.
+- Commits are in the owner's name only, no `Co-Authored-By` trailer. `docs/audit/` is never committed.
+- Never touch `data/` or `aiko-backup-*`.

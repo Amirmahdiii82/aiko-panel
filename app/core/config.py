@@ -35,7 +35,7 @@ def env_int(name: str, default: int) -> int:
     try:
         return int(raw)
     except ValueError:
-        raise SystemExit(f"{name} must be a whole number (got {raw!r})")
+        raise SystemExit(f"{name} must be a whole number (got {raw!r})") from None
 
 
 def env_bool(name: str, default: bool = False) -> bool:
@@ -72,9 +72,13 @@ LOG_LEVEL = env("LOG_LEVEL", "INFO").upper()
 
 # Public address (https://panel.example.ir). Used for webhook URLs shown in the UI.
 PUBLIC_URL = env("PUBLIC_URL", "").rstrip("/")
-# Set when served over HTTPS so the session cookie is marked Secure.
+# A deploy setting, deliberately not derived from PUBLIC_URL: set COOKIE_SECURE=1 in the production .env (HTTPS)
+# so the session cookie is marked Secure. It stays off by default so plain-http local development can log in.
 COOKIE_SECURE = env_bool("COOKIE_SECURE", False)
 SESSION_DAYS = env_int("SESSION_DAYS", 30)
+# One browser identity for every outbound scrape/API call (competitor sites, the shop, Google, bots).
+BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/128.0 Safari/537.36")
 MAX_UPLOAD_MB = env_int("MAX_UPLOAD_MB", 12)
 
 # First start on an empty database: these owners are created with full access.

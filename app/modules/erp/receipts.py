@@ -103,7 +103,8 @@ def invoice_pdf(sale: dict, items: list[dict], shop: str) -> bytes:
     pdf.cell(0, 9, shop, align="R", **line)
     pdf.set_font("vz", "", 10)
     pdf.set_text_color(110, 104, 127)
-    pdf.cell(0, 6, f"فاکتور سفارش سایت {fa(sale['code'].replace('WEB-', ''))} — {fa(jd)} {jalali.MONTHS[jm - 1]} {fa(jy)}", align="R", **line)
+    pdf.cell(0, 6, f"فاکتور سفارش سایت {fa(sale['code'].replace('WEB-', ''))} — {fa(jd)} {jalali.MONTHS[jm - 1]} {fa(jy)}",
+             align="R", **line)
     customer = " — ".join(x for x in (sale["customer_name"], fa(sale["customer_phone"] or "")) if x)
     if customer:
         pdf.cell(0, 6, f"مشتری: {customer}", align="R", **line)

@@ -77,7 +77,7 @@ def test_full_sync_merges_sheet_sales_with_exact_site_orders(owner):
         sales = {r["code"]: dict(r) for r in con.execute("SELECT * FROM sales WHERE status = 'done'")}
         products = {r["id"]: dict(r) for r in con.execute("SELECT * FROM products WHERE active = 1")}
     # the sheet's website copies are gone, replaced by the site orders; the Instagram sale is untouched
-    assert set(sales) == {"WEB-501", "WEB-502", "WEB-503", "WEB-504", f"ORD-2026-09-03"}
+    assert set(sales) == {"WEB-501", "WEB-502", "WEB-503", "WEB-504", "ORD-2026-09-03"}
     assert sales["ORD-2026-09-03"]["id"] == instagram
     # exact site money: shipping included, coupon and refund taken off
     assert sales["WEB-502"]["total"] == 590_000 and sales["WEB-502"]["shipping"] == 50_000

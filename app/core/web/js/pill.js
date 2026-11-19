@@ -28,7 +28,10 @@ function attach(box) {
   box.classList.add("has-pill");
   let prev = null;
 
+  let mo = null, ro = null;
   const place = (animate) => {
+    // the group was thrown away with its page: stop observing it so it can be collected
+    if (!box.isConnected) { mo?.disconnect(); ro?.disconnect(); return; }
     const on = box.querySelector(":scope > .on");
     if (!pill.isConnected) box.prepend(pill);
     if (!on || !on.getClientRects().length) { pill.style.opacity = "0"; prev = null; return; }
@@ -70,9 +73,10 @@ function attach(box) {
     requestAnimationFrame(() => { queued = false; place(animate); });
   };
   // a selection slides, whether the page flips a class or redraws the group's buttons; a resize only re-measures
-  new MutationObserver(() => schedule(true))
-    .observe(box, { attributes: true, attributeFilter: ["class"], subtree: true, childList: true });
-  new ResizeObserver(() => schedule(false)).observe(box);
+  mo = new MutationObserver(() => schedule(true));
+  mo.observe(box, { attributes: true, attributeFilter: ["class"], subtree: true, childList: true });
+  ro = new ResizeObserver(() => schedule(false));
+  ro.observe(box);
   place(resume());
 }
 

@@ -1,12 +1,13 @@
 """ERP module: inventory, quick sale, sales from every channel, purchases, expenses, partner accounts, WooCommerce sync."""
+import contextlib
 from pathlib import Path
 
 from ...core import db as core_db
 from ...core import events, jobs
 from ...core.modules import Module
-from . import books, botflows, botreports, db, ledger, notify, receipts, reports
+from . import botflows, botreports, db, deps, ledger, notify, receipts, reports
 from .site import client, history, stock
-from .router import ledger_profile, router
+from .router import router
 
 DEFAULT_COLORS = ["#5B4B87", "#D27C6D", "#4D6F54", "#8D6324"]
 
@@ -44,24 +45,21 @@ def on_user_saved(user: dict, profile: dict, created: bool) -> None:
     if not role:
         return
     with db.tx() as con:
-        ledger_profile(con, user["id"], user["name"], role, profile.get("erp") or {})
+        ledger.ledger_profile(con, user["id"], user["name"], role, profile.get("erp") or {})
 
 
 def _nightly_site_check() -> None:
     """Every night the last two weeks of website orders are read again: anything both the webhook and the polling
     missed is caught (importing the whole history is a one-time action on the site page)."""
     if client.configured() and not history.running():
-        try:
+        with contextlib.suppress(client.WooError):
             history.start(None, recent_days=14)
-        except client.WooError:
-            pass
 
 
 async def startup() -> None:
     db.seed_settings()
     client.ensure_webhook_secret()
     bootstrap()
-    books.apply_shipped()                              # the old sheet's books, once, after the hand count
     events.on("user.saved", on_user_saved)
     events.on("integrations.saved", lambda keys: stock.wake())
     events.on("drive.backfill", receipts.backfill)
@@ -74,9 +72,7 @@ async def startup() -> None:
 def summary(user: dict) -> dict:
     with db.read() as con:
         if user["role"] != "admin":
-            from .router import seller_home
-            from .deps import _with_profile
-            return seller_home(con, _with_profile(user))
+            return reports.seller_home(con, deps.with_profile(user))
         today = db.today()
         ms, me, _, _ = reports.recent_bounds()
         period = reports._sales_totals(con, ms, me)

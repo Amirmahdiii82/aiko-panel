@@ -21,6 +21,7 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - name: Python
         run: |
+          ruff check app tests deploy
           python -m compileall -q app deploy
           python -m pytest -q
       - name: Frontend syntax

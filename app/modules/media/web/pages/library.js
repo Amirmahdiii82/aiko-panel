@@ -1,5 +1,5 @@
 // Library: everything the team generated (shared), with filters; an item opens its detail.
-import { $, api, delegate, emptyState, fa, html, icon } from "/static/js/kit.js";
+import { $, api, delegate, emptyState, fa, html, icon, loadFailed, sequence } from "/static/js/kit.js";
 import { TERMINAL, onMedia, openGeneration, statusBadge, usd } from "../media.js";
 
 const FILTERS = [
@@ -10,7 +10,8 @@ const FILTERS = [
 
 export async function render(view, params, { setTitle }) {
   setTitle("کتابخانه", "همه ویدیوها و تصویرهایی که تیم ساخته");
-  let filter = "", items = [], done = false;
+  let filter = "", items = [], done = false, failed = false;
+  const next = sequence();
   const qs = (before) => {
     const p = new URLSearchParams({ limit: "36" });
     if (filter === "video" || filter === "image") p.set("kind", filter);
@@ -22,19 +23,29 @@ export async function render(view, params, { setTitle }) {
   };
   const draw = () => {
     view.innerHTML = String(html`<div class="stack">
-      <div class="chips scroll">${FILTERS.map((f) => html`<button class="chip ${f.key === filter ? "on" : ""}" data-f="${f.key}">${f.ico ? icon(f.ico, "sm") : ""}${f.label}</button>`)}</div>
-      ${items.length ? html`<div class="lib-grid">${items.map(tile)}</div>
-        ${done ? "" : html`<div class="row" style="justify-content:center"><button class="btn sm ghost" id="more">${icon("chevron-down", "sm")} بیشتر</button></div>`}`
+      <div class="chips scroll" role="group" aria-label="فیلتر کتابخانه">${FILTERS.map((f) => html`<button type="button" class="chip ${f.key === filter ? "on" : ""}" aria-pressed="${f.key === filter}" data-f="${f.key}">${f.ico ? icon(f.ico, "sm") : ""}${f.label}</button>`)}</div>
+      ${failed ? html`<section class="card" id="lib-error"></section>` : items.length ? html`<div class="lib-grid">${items.map(tile)}</div>
+        ${done ? "" : html`<div class="row center"><button class="btn sm ghost" id="more">${icon("chevron-down", "sm")} بیشتر</button></div>`}`
         : html`<section class="card">${emptyState("library", "چیزی اینجا نیست", "ساخته‌های استودیو اینجا جمع می‌شوند.", html`<a class="btn soft mt8" href="#/media">${icon("wand-sparkles", "sm")} رفتن به استودیو</a>`)}</section>`}
     </div>`);
+    if (failed) loadFailed($("#lib-error", view));
   };
   const load = async () => {
-    items = await api(`/api/media/generations?${qs()}`);
+    const fresh = next();                       // a slower, older response never draws over a newer one
+    let data;
+    try { data = await api(`/api/media/generations?${qs()}`, { quiet: true }); } catch (e) {
+      if (fresh()) { failed = true; draw(); }
+      return;
+    }
+    if (!fresh()) return;
+    failed = false;
+    items = data;
     done = items.length < 36;
     draw();
   };
   await load();
   delegate(view, "click", "[data-f]", (e, b) => { filter = b.dataset.f; load(); });
+  delegate(view, "click", "[data-retry]", () => load());
   delegate(view, "click", "#more", async () => {
     const more = await api(`/api/media/generations?${qs(items[items.length - 1].id)}`);
     done = more.length < 36;
@@ -52,7 +63,13 @@ export async function render(view, params, { setTitle }) {
     if (ev.type === "generation_deleted") { items = items.filter((g) => g.id !== ev.id); draw(); return; }
     if (ev.type !== "generation" || !ev.item) return;
     const i = items.findIndex((g) => g.id === ev.item.id);
-    if (i >= 0) { items[i] = ev.item; draw(); } else if (!filter || filter === ev.item.kind || filter === "active") { items.unshift(ev.item); draw(); }
+    if (i >= 0) {
+      // a progress event changes one card: replace only it, so the other tiles' videos do not reload and focus stays
+      items[i] = ev.item;
+      const old = view.querySelector(`.lib-item[data-open="${ev.item.id}"]`);
+      if (old) old.replaceWith(Object.assign(document.createElement("template"), { innerHTML: String(tile(ev.item)) }).content.firstElementChild);
+      else draw();
+    } else if (!filter || filter === ev.item.kind || filter === "active") { items.unshift(ev.item); draw(); }
   });
   return { cleanup: off, onParams: (p) => { if (p[0]) open(Number(p[0])); } };
 }

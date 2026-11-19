@@ -57,7 +57,7 @@ class Handler(BaseHTTPRequestHandler):
             _lock.release()
 
     def log_message(self, fmt, *args):
-        print("%s - %s" % (self.headers.get("X-Real-IP") or self.client_address[0], fmt % args), flush=True)
+        print(f"{self.headers.get('X-Real-IP') or self.client_address[0]} - {fmt % args}", flush=True)
 
 
 if __name__ == "__main__":

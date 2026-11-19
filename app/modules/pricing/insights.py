@@ -3,7 +3,7 @@ import json
 import re
 import statistics
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 from . import db, sources
 from . import textnorm as tn
@@ -29,7 +29,7 @@ POSITIONS = {
 
 
 def _cutoff() -> str:
-    return (datetime.now(timezone.utc) - timedelta(hours=STALE_HOURS)).replace(microsecond=0).isoformat()
+    return (datetime.now(UTC) - timedelta(hours=STALE_HOURS)).replace(microsecond=0).isoformat()
 
 
 def _round_down(v: float, step: int = 1000) -> int:
@@ -89,7 +89,7 @@ def current_offers(offers: list[dict], cutoff: str, reads: dict[str, str] | None
     When reads stop (no schedule, a site blocking us) the last known prices stay in use for MAX_AGE_DAYS and
     are reported as stale, instead of the product silently turning into "no competitor"."""
     reads = site_reads() if reads is None else reads
-    oldest = (datetime.now(timezone.utc) - timedelta(days=MAX_AGE_DAYS)).replace(microsecond=0).isoformat()
+    oldest = (datetime.now(UTC) - timedelta(days=MAX_AGE_DAYS)).replace(microsecond=0).isoformat()
     out = [o for o in offers if (o["last_seen"] or "") >= max(min(reads.get(o["site"], cutoff), cutoff), oldest)]
     # per site, only the listings seen in that site's latest observation of this product
     latest: dict[str, int] = {}

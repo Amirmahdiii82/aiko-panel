@@ -22,7 +22,7 @@ export async function render(view, params, { setTitle }) {
     <div class="home-cols">
       <section class="card">
         <div class="card-head"><h2>${icon("list-checks")} نیاز به توجه</h2><span class="spacer"></span><span id="todo-count"></span></div>
-        <div id="todo"><div class="skeleton" style="height:120px"></div></div>
+        <div id="todo"><div class="skeleton h120"></div></div>
       </section>
       <section class="card">
         <div class="card-head"><h2>${icon("history")} آخرین رویدادها</h2><span class="spacer"></span>
