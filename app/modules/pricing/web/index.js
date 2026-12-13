@@ -8,6 +8,7 @@ export default {
   nav: () => [
     { href: "", label: "نمای کلی", ico: "layout-dashboard" },
     { href: "products", label: "محصولات", ico: "package" },
+    { href: "discounts", label: "تخفیف مقایسه‌ای", ico: "percent" },
     { href: "new", label: "قیمت‌گذاری جدید", ico: "tag" },
     { href: "review", label: "تأیید تطبیق‌ها", ico: "check-check" },
     { href: "sites", label: "رقبا", ico: "store" },
@@ -16,6 +17,7 @@ export default {
   pages: {
     "": () => import("./pages/overview.js"),
     products: () => import("./pages/products.js"),
+    discounts: () => import("./pages/discounts.js"),
     new: () => import("./pages/newproduct.js"),
     review: () => import("./pages/review.js"),
     sites: () => import("./pages/sites.js"),

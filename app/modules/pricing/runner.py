@@ -4,8 +4,8 @@ import asyncio
 import json
 import logging
 
-from ...core import activity, events, jobs
-from . import crawler, db, insights
+from ...core import activity, events, integrations, jobs
+from . import crawler, db, discounts, insights
 
 log = logging.getLogger("aiko.pricing.runner")
 MODULE = "pricing"
@@ -56,6 +56,11 @@ async def _run(trigger: str, **kw) -> None:
     activity.record(None, MODULE, "crawl_done", f"📊 قیمت رقبا بروز شد ({TRIGGERS.get(trigger, trigger)})",
                     "\n".join(lines), level="warning" if far else "success", link="#/pricing", notify=bool(far),
                     bot=True)
+    if discounts.get_settings().get("auto_sync") and integrations.woo_configured():
+        try:
+            await discounts.apply_discounts(trigger="crawl")
+        except Exception:
+            log.exception("auto discount sync after crawl failed")
 
 
 async def _progress_ticker() -> None:

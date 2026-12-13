@@ -10,7 +10,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from ...core import auth
-from . import config, crawler, db, insights, research, schedule, sources
+from . import config, crawler, db, discounts, insights, research, schedule, sources
 from .matching import Matcher, Own
 from .runner import start_crawl
 from .textnorm import normalize
@@ -350,3 +350,59 @@ def export_csv():
     buf.seek(0)
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv; charset=utf-8",
                              headers={"Content-Disposition": "attachment; filename=price-comparison.csv"})
+
+
+# ------------------------------------------------------------------ comparative anchor discounts
+class DiscountSettingsBody(BaseModel):
+    min_discount_pct: float | None = None
+    max_discount_pct: float | None = None
+    round_step: int | None = None
+    auto_sync: bool | None = None
+    skip_packs: bool | None = None
+
+
+class DiscountIdsBody(BaseModel):
+    product_ids: list[int] | None = None
+
+
+class DiscountExcludeBody(BaseModel):
+    excluded: bool
+
+
+@router.get("/discounts", dependencies=[Viewer])
+def discount_preview():
+    return discounts.preview()
+
+
+@router.put("/discounts/settings", dependencies=[Editor])
+def save_discount_settings(body: DiscountSettingsBody):
+    try:
+        saved = discounts.save_settings(body.model_dump(exclude_unset=True))
+    except discounts.DiscountError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"settings": saved}
+
+
+@router.post("/discounts/apply", dependencies=[Editor])
+async def apply_discounts(body: DiscountIdsBody | None = None):
+    body = body or DiscountIdsBody()
+    try:
+        return await discounts.apply_discounts(body.product_ids, trigger="manual")
+    except discounts.DiscountError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/discounts/revert", dependencies=[Editor])
+async def revert_discounts(body: DiscountIdsBody | None = None):
+    body = body or DiscountIdsBody()
+    try:
+        return await discounts.revert_discounts(body.product_ids)
+    except discounts.DiscountError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/discounts/products/{pid}/exclude", dependencies=[Editor])
+def exclude_discount_product(pid: int, body: DiscountExcludeBody):
+    saved = discounts.set_product_excluded(pid, body.excluded)
+    return {"settings": saved}
+
