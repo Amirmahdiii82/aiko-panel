@@ -9,7 +9,7 @@ from app.core import db as coredb
 
 ROOT = Path(__file__).resolve().parents[1] / "app" / "modules"
 ERP_IDX = {"ix_moves_ref", "ix_expenses_sale", "ix_purchase_items_purchase", "ix_purchase_items_product"}
-PRICING_IDX = {"idx_my_prices_crawl", "idx_offer_prices_crawl"}
+PRICING_IDX = {"idx_discount_state_product"}
 
 
 def _indexes(path) -> set[str]:
