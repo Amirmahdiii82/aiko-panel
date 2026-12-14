@@ -314,10 +314,11 @@ function showModule(mod) {
   sub.innerHTML = String(html`${pages.map((it, i) => html`${it.group && it.group !== pages[i - 1]?.group
     ? html`<span class="sn-group" role="separator" aria-label="${it.group}">${it.group}</span>` : ""}<a href="${hrefFor(mod, it.href)}" data-nav="${it.href}">${icon(it.ico)}<span>${it.label}</span></a>`)}`);
 
-  const dest = [{ id: "", name: "خانه", short: "خانه", icon: "house" }, ...ordered().map((m) => m.info)].slice(0, 4);
+  const allDest = [{ id: "", name: "خانه", short: "خانه", icon: "house" }, ...ordered().map((m) => m.info)];
+  const dest = allDest.slice(0, 5);
   const fab = fabFor(mod);
   const cells = dest.map((d) => html`<a href="#/${d.id}" data-mod="${d.id}" class="${d.id === mod ? "on" : ""}" aria-label="${d.name}">${icon(d.icon)}<span>${d.short}</span></a>`);
-  if (fab) cells.splice(Math.ceil(cells.length / 2), 0, html`<a href="${fab.href}" class="fab" aria-label="${fab.label}">${icon(fab.ico)}<span>${fab.label}</span></a>`);
+  if (fab && dest.length <= 4) cells.splice(Math.ceil(cells.length / 2), 0, html`<a href="${fab.href}" class="fab" aria-label="${fab.label}">${icon(fab.ico)}<span>${fab.label}</span></a>`);
   $("#bottom-nav").innerHTML = String(html`${cells}`);
 
   const action = mainAction(mod);

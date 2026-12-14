@@ -1,0 +1,6 @@
+name = "aiko-telegram-relay"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = false
+routes = [{ pattern = "tg.infinitcode.ir", custom_domain = true }]
+# secret: npx wrangler secret put SECRET

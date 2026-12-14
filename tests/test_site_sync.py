@@ -206,3 +206,14 @@ def test_telegram_notifications_use_the_proxy_but_bale_does_not(monkeypatch):
     activity.bot_client("telegram")
     activity.bot_client("bale")
     assert used == ["proxy"]
+
+
+def test_telegram_through_a_relay_url_skips_the_proxy(monkeypatch):
+    """Uploads from Tehran to flagged VPN addresses stall; a Cloudflare relay on a clean domain is reached directly."""
+    from app.core import activity
+    used = []
+    monkeypatch.setattr(integrations, "abroad_client", lambda **kw: used.append("proxy") or httpx.AsyncClient())
+    monkeypatch.setattr(activity, "TELEGRAM_RELAY", "https://tg.example.com/s3cret")
+    assert activity.bot_base("telegram") == "https://tg.example.com/s3cret/bot{token}/"
+    activity.bot_client("telegram")
+    assert used == []

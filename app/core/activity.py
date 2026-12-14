@@ -9,19 +9,30 @@ import sqlite3
 
 import httpx
 
-from . import db, events, integrations
+from . import config, db, events, integrations
 from .modules import loaded as modules
 
 log = logging.getLogger("aiko.activity")
 
 BOT_BASE = {"bale": "https://tapi.bale.ai/bot{token}/", "telegram": "https://api.telegram.org/bot{token}/"}
+# A relay in front of api.telegram.org (Cloudflare Worker, deploy/telegram-relay) on a domain not tied to the VPN.
+# Uploads from Tehran to addresses Iran has flagged as VPN (our nodes, infinitcode.ir) stall after a few dozen KB,
+# so the relay is reached directly, not through the proxy.
+TELEGRAM_RELAY = config.env("TELEGRAM_API_URL").rstrip("/")
 CORE_NOTIFY = {"backup"}        # core has no Module object: kinds that go to the bot unless the owner switched them off
 DEFAULT_NOTIFY = {"bot": "bale", "token": "", "chat_ids": "", "kinds": {}}
 
 
+def bot_base(bot: str) -> str | None:
+    if bot == "telegram" and TELEGRAM_RELAY:
+        return TELEGRAM_RELAY + "/bot{token}/"
+    return BOT_BASE.get(bot)
+
+
 def bot_client(bot: str, timeout: float = 15) -> httpx.AsyncClient:
-    """Bale is domestic and reached directly; Telegram is filtered in Iran and goes through the outbound proxy."""
-    if bot == "telegram":
+    """Bale is domestic and reached directly; Telegram is filtered in Iran and goes through the outbound proxy
+    (or straight to TELEGRAM_RELAY when one is set)."""
+    if bot == "telegram" and not TELEGRAM_RELAY:
         return integrations.abroad_client(timeout=httpx.Timeout(timeout, connect=15))
     return httpx.AsyncClient(timeout=timeout)
 
@@ -90,7 +101,7 @@ async def send_bot(text: str, settings: dict | None = None) -> tuple[bool, str]:
     settings = settings or notify_settings()
     token = (settings.get("token") or "").strip()
     chat_ids = [c.strip() for c in str(settings.get("chat_ids") or "").replace("،", ",").split(",") if c.strip()]
-    base = BOT_BASE.get(settings.get("bot") or "bale")
+    base = bot_base(settings.get("bot") or "bale")
     if not token or not chat_ids or not base:
         return False, "توکن ربات یا شناسه چت تنظیم نشده"
     url = base.format(token=token) + "sendMessage"
@@ -113,7 +124,7 @@ async def send_bot(text: str, settings: dict | None = None) -> tuple[bool, str]:
 async def bot_updates(settings: dict) -> list[dict]:
     """Recent chats that messaged the bot, so the owner can pick a chat id without guessing."""
     token = (settings.get("token") or "").strip()
-    base = BOT_BASE.get(settings.get("bot") or "bale")
+    base = bot_base(settings.get("bot") or "bale")
     if not token or not base:
         return []
     async with bot_client(settings.get("bot") or "bale") as client:

@@ -47,7 +47,12 @@ def test_start_shows_buttons_from_every_module_and_reports_answer(owner):
     api = FakeApi()
     _run(api, _msg("/start"))
     labels = [b["text"] for row in api.sent[0][2]["reply_markup"]["keyboard"] for b in row]
-    assert "📊 فروش امروز" in labels and "🏷 قیمت رقبا" in labels and "💾 پشتیبان همین الان" in labels
+    assert "🛍 ثبت فروش" in labels and "📊 گزارش و بازار" in labels and "⚙️ سیستم و بکاپ" in labels
+    assert len(labels) <= 6
+    # Hub opens clean inline sub-menu with reports from erp & pricing
+    _run(api, _msg("📊 گزارش و بازار"))
+    hub_cbs = [b["callback_data"] for row in api.sent[-1][2]["reply_markup"]["inline_keyboard"] for b in row]
+    assert "run:erp:today" in hub_cbs and "run:pricing:prices" in hub_cbs
     owner.post("/api/erp/products", json={"name": "ریمل", "price": 300_000, "stock": 1, "low_stock": 2}, headers=H)
     _run(api, _msg("⚠️ موجودی کم"))
     assert "ریمل" in api.sent[-1][1]

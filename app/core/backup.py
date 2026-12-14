@@ -214,7 +214,7 @@ async def send_to_channel(*, manual: bool = False) -> dict:
                              "(رمز کاربران: python -m app set-password USER PASS)"
                            + ("\n(دستی)" if manual else ""))
                 with part.open("rb") as fh:
-                    r = await client.post(activity.BOT_BASE[via].format(token=token) + "sendDocument",
+                    r = await client.post(activity.bot_base(via).format(token=token) + "sendDocument",
                                           data={"chat_id": chat_id, "caption": caption, "disable_notification": "true"},
                                           files={"document": (part.name, fh, "application/zip")})
                 try:

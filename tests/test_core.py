@@ -19,7 +19,7 @@ def test_shell_is_served_with_version_and_security_headers(client):
 
 def test_health_reports_every_module_database(client):
     r = client.get("/healthz").json()
-    assert r["ok"] and set(r["databases"]) == {"core", "erp", "pricing", "media"}
+    assert r["ok"] and set(r["databases"]) == {"core", "erp", "pricing", "media", "content"}
 
 
 def test_login_logout_and_wrong_password(client):
@@ -27,7 +27,7 @@ def test_login_logout_and_wrong_password(client):
     assert client.post("/api/login", json={"username": "amir", "password": "nope"}).status_code == 401
     login(client)
     me = client.get("/api/me").json()
-    assert me["user"]["is_admin"] and set(me["user"]["modules"]) == {"erp", "pricing", "media"}
+    assert me["user"]["is_admin"] and set(me["user"]["modules"]) == {"erp", "pricing", "media", "content"}
     client.post("/api/logout", headers=H)
     assert client.get("/api/me").status_code == 401
 
@@ -85,7 +85,7 @@ def test_module_roles_are_enforced_server_side(owner):
 
 def test_home_only_summarises_modules_the_user_can_open(owner):
     make_user(owner, "neda", {"pricing": "viewer"})
-    assert set(owner.get("/api/home").json()) == {"erp", "pricing", "media"}
+    assert set(owner.get("/api/home").json()) == {"erp", "pricing", "media", "content"}
     as_user(owner, "neda")
     assert set(owner.get("/api/home").json()) == {"pricing"}
 
@@ -140,7 +140,7 @@ def test_backup_snapshot_has_every_database(owner, data_dir):
     r = owner.post("/api/system/backup", headers=H)
     assert r.status_code == 200
     folder = data_dir / "backups" / r.json()["name"]
-    assert {p.name for p in folder.glob("*.db")} == {"core.db", "erp.db", "pricing.db", "media.db"}
+    assert {p.name for p in folder.glob("*.db")} == {"core.db", "erp.db", "pricing.db", "media.db", "content.db"}
     z = owner.get("/api/system/backup.zip")
     assert z.status_code == 200 and z.headers["content-type"] == "application/zip"
 

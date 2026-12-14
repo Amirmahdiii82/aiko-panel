@@ -51,6 +51,7 @@ class Module:
     event_filter: Callable[[dict, dict], bool] | None = None
     cli: dict[str, Callable[[list[str]], None]] = field(default_factory=dict)
     bot: dict[str, Any] = field(default_factory=dict)  # command → botkit.Report or botkit.Flow
+    bot_callback: Callable[[dict, str], Any] | None = None  # async/sync (user, callback_data) for out-of-flow inline buttons
     exception_handlers: dict[type, int] = field(default_factory=dict)  # exception class → HTTP status (message shown as-is)
 
     @property

@@ -11,6 +11,7 @@ One long-polling loop (Telegram through the outbound proxy, Bale directly). Beca
 the settings page's "find" buttons read the chats the loop has seen instead of calling getUpdates themselves.
 """
 import asyncio
+import inspect
 import logging
 
 import httpx
@@ -32,11 +33,30 @@ CORE_BUTTONS = {
     "channel": "📣 کانال پشتیبان",
     "help": "❓ راهنما",
 }
-HELP = ("سلام 👋 من ربات پنل آیکو هستم.\n"
-        "با دکمه‌های پایین صفحه فروش و هزینه ثبت کنید یا گزارش بگیرید: فروش امروز، این ماه، موجودی کم، "
-        "قیمت رقبا، پشتیبان و وضعیت. هر جا وسط کار پشیمان شدید «❌ انصراف» را بزنید.\n\n"
-        "📣 برای پشتیبان خودکار در کانال: مرا در کانال «مدیر» کنید (اجازه ارسال پیام)، بعد یک پیام از همان کانال "
-        "را برای من فوروارد کنید. بقیه‌اش با من.")
+HUB_BUTTONS = {
+    "hub:tg": "📣 کانال تلگرام",
+    "hub:blog": "📝 مجله و بلاگ",
+    "hub:reports": "📊 گزارش و بازار",
+    "hub:system": "⚙️ سیستم و بکاپ",
+}
+BOT_MENU_COMMANDS = [
+    {"command": "start", "description": "منوی اصلی و مرتب پنل آیکو"},
+    {"command": "sale", "description": "ثبت فروش جدید"},
+    {"command": "expense", "description": "ثبت هزینه جدید"},
+    {"command": "today", "description": "گزارش فروش امروز"},
+    {"command": "tg_new", "description": "تولید پست جدید کانال تلگرام"},
+    {"command": "status", "description": "وضعیت سیستم و اتصال‌ها"},
+]
+HELP = (
+    "سلام 👋 به دستیار مدیریتی آیکو خوش اومدی.\n\n"
+    "همه‌چیز رو توی ۶ دکمه‌ی مرتب پایین دسته‌بندی کردیم:\n"
+    "• «🛍 ثبت فروش» و «💸 ثبت هزینه» ← دسترسی سریع روزانه\n"
+    "• «📣 کانال تلگرام» ← تولید پست خودکار و تبدیل ویدیوی خام گوشی\n"
+    "• «📝 مجله و بلاگ» ← مقالات سئو، صف انتشار و آپلود عکس‌ها\n"
+    "• «📊 گزارش و بازار» ← فروش امروز/ماه، موجودی کم و قیمت رقبا\n"
+    "• «⚙️ سیستم و بکاپ» ← وضعیت سرویس‌ها و پشتیبان‌گیری\n\n"
+    "💡 نکته سریع: هر وقت ویدیوی خام ۱۰ ثانیه‌ای با گوشی گرفتی، مستقیم همین‌جا بفرست تا کپشن کانالش آماده بشه."
+)
 
 
 # ---------------------------------------------------------------- what the bot has seen (for the "find" buttons)
@@ -83,13 +103,75 @@ def _entry(cmd: str) -> Flow | Report | None:
 
 
 def keyboard() -> dict:
-    labels = [label for _, label in _buttons()]
-    rows = [[{"text": t} for t in labels[i:i + 2]] for i in range(0, len(labels), 2)]
+    """Compact 3-row (6-button) hub keyboard so the chat stays clean and clutter-free."""
+    rows: list[list[dict]] = []
+    if _entry("erp:sale") or _entry("erp:expense"):
+        row1 = []
+        if _entry("erp:sale"):
+            row1.append({"text": _entry("erp:sale").label})
+        if _entry("erp:expense"):
+            row1.append({"text": _entry("erp:expense").label})
+        if row1:
+            rows.append(row1)
+    if "content" in modules:
+        rows.append([
+            {"text": HUB_BUTTONS["hub:tg"]},
+            {"text": HUB_BUTTONS["hub:blog"]},
+        ])
+    rows.append([
+        {"text": HUB_BUTTONS["hub:reports"]},
+        {"text": HUB_BUTTONS["hub:system"]},
+    ])
     return {"keyboard": rows, "resize_keyboard": True, "is_persistent": True}
+
+
+def _hub_menu(hub_id: str) -> tuple[str, list[list[tuple[str, str]]]]:
+    """Build clean inline sub-menu (title + buttons) for one of the 4 main hubs."""
+    if hub_id == "hub:tg":
+        rows = [
+            [("✨ تولید پست جدید کانال (هوشمند / انتخاب فرمت)", "run:content:tg_new")],
+            [("🎬 تبدیل ویدیوی خام گوشی به پست کانال", "run:content:tg_video")],
+        ]
+        return (
+            "📣 مدیریت کانال تلگرام @Aiko_Cosmetics\n\n"
+            "• اتوپایلوت کانال به‌صورت خودکار روزانه ۲ تا ۳ پست متنوع می‌سازد و با مهلت ۴۵ دقیقه‌ای برایت می‌فرستد.\n"
+            "• برای ساخت دستی یا ارسال ویدیوی خام سواچ، یکی از گزینه‌های زیر را بزن (یا مستقیم ویدیو را همین‌جا بفرست):",
+            rows,
+        )
+    if hub_id == "hub:blog":
+        rows = [
+            [("✨ تولید مقاله جدید", "run:content:blog_new"), ("📋 صف مقالات", "run:content:blog_queue")],
+            [("🖼 پرامپت و عکس‌های مقاله", "run:content:blog_images"), ("✏️ ثبت اصلاحیه", "run:content:revise")],
+        ]
+        return ("📝 مدیریت مجله و مقالات سئو آیکو\n\nکدام بخش را باز کنم؟", rows)
+    if hub_id == "hub:reports":
+        rows: list[list[tuple[str, str]]] = []
+        r1 = []
+        if _entry("erp:today"):
+            r1.append(("📊 فروش امروز", "run:erp:today"))
+        if _entry("erp:month"):
+            r1.append(("📈 گزارش این ماه", "run:erp:month"))
+        if r1:
+            rows.append(r1)
+        r2 = []
+        if _entry("erp:low"):
+            r2.append(("⚠️ موجودی کم", "run:erp:low"))
+        if _entry("pricing:prices"):
+            r2.append(("🏷 قیمت رقبا", "run:pricing:prices"))
+        if r2:
+            rows.append(r2)
+        return ("📊 گزارش‌های فروشگاه و بازار رقبا\n\nکدام گزارش را همین الان بگیرم؟", rows)
+    rows = [
+        [("🩺 وضعیت سیستم", "run:status"), ("💾 بکاپ همین الان", "run:backup")],
+        [("📣 تنظیم کانال پشتیبان", "run:channel"), ("❓ راهنمای سریع", "run:help")],
+    ]
+    return ("⚙️ تنظیمات سیستم و پشتیبان‌گیری\n\nیکی از گزینه‌های زیر را انتخاب کن:", rows)
 
 
 def _command_for(text: str) -> str | None:
     text = (text or "").strip()
+    if text in HUB_BUTTONS.values():
+        return next(k for k, v in HUB_BUTTONS.items() if v == text)
     if text.startswith("/"):
         word = text[1:].split()[0].split("@")[0].lower() if len(text) > 1 else ""
         aliases = {"start": "help", "menu": "help", "help": "help", "backup": "backup", "status": "status",
@@ -136,6 +218,17 @@ class _Api:
 
     async def send(self, chat_id, text: str, **extra) -> dict:
         return await self.call("sendMessage", chat_id=chat_id, text=text[:4000], **extra)
+
+    async def download_file(self, file_id: str) -> bytes | None:
+        meta = await self.call("getFile", file_id=file_id)
+        file_path = ((meta.get("result") or {}).get("file_path") or "").lstrip("/")
+        if not meta.get("ok") or not file_path:
+            return None
+        root, sep, rest = self.base.rpartition("/bot")
+        if not sep:
+            return None
+        r = await self.client.get(f"{root}/file/bot{rest}{file_path}")
+        return r.content if r.status_code == 200 and r.content else None
 
 
 # ---------------------------------------------------------------- who may do what
@@ -218,7 +311,8 @@ async def _start_flow(api: _Api, chat_id, cmd: str, user: dict) -> None:
     await _send_reply(api, chat_id, reply)
 
 
-async def _continue_flow(api: _Api, chat_id, state: dict, *, text=None, data=None) -> None:
+async def _continue_flow(api: _Api, chat_id, state: dict, *, text=None, data=None, file_bytes=None, file_name=None,
+                         video_file_id=None) -> None:
     flow = _entry(state["flow"])
     if not isinstance(flow, Flow):
         _save_state(chat_id, None)
@@ -230,7 +324,17 @@ async def _continue_flow(api: _Api, chat_id, state: dict, *, text=None, data=Non
     st = state["st"]
     snapshot = {k: (list(v) if isinstance(v, list) else dict(v) if isinstance(v, dict) else v) for k, v in st.items()}
     try:
-        reply = await asyncio.to_thread(flow.handle, user, st, text=text, data=data)
+        kwargs: dict = {"text": text, "data": data}
+        params = inspect.signature(flow.handle).parameters
+        if "file_bytes" in params:
+            kwargs["file_bytes"] = file_bytes
+        if "file_name" in params:
+            kwargs["file_name"] = file_name
+        if "video_file_id" in params:
+            kwargs["video_file_id"] = video_file_id
+        if "chat_id" in params:
+            kwargs["chat_id"] = chat_id
+        reply = await asyncio.to_thread(flow.handle, user, st, **kwargs)
     except Exception as exc:
         # keep everything entered so far (e.g. a 4-item cart): the owner fixes this step or cancels
         _save_state(chat_id, {"flow": state["flow"], "st": snapshot})
@@ -273,7 +377,11 @@ async def _set_channel(api: _Api, chat: dict, bot_id: int, reply_to=None) -> Non
 
 
 async def _run_command(api: _Api, chat_id, cmd: str) -> None:
-    if cmd == "help":
+    if cmd in HUB_BUTTONS:
+        title, btn_rows = _hub_menu(cmd)
+        inline = [[{"text": lbl, "callback_data": cb} for lbl, cb in row] for row in btn_rows]
+        await api.send(chat_id, title, reply_markup={"inline_keyboard": inline})
+    elif cmd == "help":
         await api.send(chat_id, HELP, reply_markup=keyboard())
     elif cmd == "status":
         await api.send(chat_id, await asyncio.to_thread(_status_text), reply_markup=keyboard())
@@ -341,7 +449,36 @@ async def _callback(api: _Api, cq: dict) -> None:
         if pending:
             await _start_flow(api, chat_id, pending, user)
         return
+    if data.startswith("run:"):
+        _save_state(chat_id, None)
+        await _run_command(api, chat_id, data[4:])
+        return
     if not state or not state.get("flow"):
+        # Out-of-flow module inline buttons (e.g. content:approve:42 from an n8n review notification)
+        prefix = data.partition(":")[0]
+        mod = modules.get(prefix)
+        if mod and mod.bot_callback:
+            user = _panel_user(chat_id)
+            if not user:
+                await _ask_who(api, chat_id)
+                return
+            try:
+                cb_params = inspect.signature(mod.bot_callback).parameters
+                res = mod.bot_callback(user, data, chat_id=chat_id) if "chat_id" in cb_params else mod.bot_callback(user, data)
+                if asyncio.iscoroutine(res):
+                    res = await res
+            except Exception as exc:
+                log.exception("bot callback %s failed", data)
+                msg = _user_message(data, exc) or "خطایی پیش آمد؛ دوباره امتحان کنید."
+                await api.send(chat_id, f"❌ {msg}", reply_markup=keyboard())
+                return
+            if isinstance(res, tuple) and len(res) == 4 and res[0] == "flow":
+                _, flow_cmd, flow_st, reply = res
+                _save_state(chat_id, None if reply.done else {"flow": flow_cmd, "st": flow_st})
+                await _send_reply(api, chat_id, reply)
+            elif isinstance(res, Reply):
+                await _send_reply(api, chat_id, res)
+            return
         await api.send(chat_id, "این دکمه قدیمی است؛ از دکمه‌های پایین دوباره شروع کنید.", reply_markup=keyboard())
         return
     await _continue_flow(api, chat_id, state, data=data)
@@ -383,14 +520,47 @@ async def handle(api: _Api, upd: dict, bot_id: int) -> None:
         _remember(fchat)
         await _set_channel(api, fchat, bot_id, reply_to=chat["id"])
         return
-    cmd = _command_for(msg.get("text") or "")
+    text = msg.get("text") or msg.get("caption") or ""
+    photo_id, file_name, video_id = None, "", None
+    if msg.get("video"):
+        video_id = msg["video"].get("file_id")
+    elif msg.get("video_note"):
+        video_id = msg["video_note"].get("file_id")
+    elif isinstance(msg.get("document"), dict) and str(msg["document"].get("mime_type") or "").startswith("video/"):
+        video_id = msg["document"].get("file_id")
+    elif msg.get("photo"):
+        photo_id = msg["photo"][-1].get("file_id")
+        file_name = "telegram-photo.jpg"
+    elif isinstance(msg.get("document"), dict) and str(msg["document"].get("mime_type") or "").startswith("image/"):
+        photo_id = msg["document"].get("file_id")
+        file_name = msg["document"].get("file_name") or "telegram-image.webp"
+
+    cmd = _command_for(text)
     state = _state(chat["id"])
     if cmd:
         if state:
             _save_state(chat["id"], None)        # a main button in the middle of a flow: start over with that
         await _run_command(api, chat["id"], cmd)
     elif state and state.get("flow"):
-        await _continue_flow(api, chat["id"], state, text=msg.get("text") or "")
+        file_bytes = None
+        if photo_id:
+            await api.send(chat["id"], "⏳ در حال دریافت، بهینه‌سازی WebP و جاگذاری عکس در وردپرس…")
+            file_bytes = await api.download_file(photo_id)
+            if not file_bytes:
+                await api.send(chat["id"], "❌ دریافت فایل عکس از تلگرام ناموفق بود؛ دوباره بفرستید.")
+                return
+        await _continue_flow(api, chat["id"], state, text=text, file_bytes=file_bytes, file_name=file_name,
+                             video_file_id=video_id)
+    elif video_id and _entry("content:tg_video"):
+        user = _panel_user(chat["id"])
+        if not user:
+            await _ask_who(api, chat["id"], pending="content:tg_video")
+        else:
+            st_init = {"flow": "content:tg_video", "st": {}}
+            _save_state(chat["id"], st_init)
+            await _continue_flow(api, chat["id"], st_init, text=text, video_file_id=video_id)
+    elif photo_id and _entry("content:blog_images"):
+        await _run_command(api, chat["id"], "content:blog_images")
     else:
         await api.send(chat["id"], "یکی از دکمه‌های پایین را بزنید 👇", reply_markup=keyboard())
 
@@ -401,7 +571,7 @@ async def loop() -> None:
     while True:
         s = activity.notify_settings()
         token, kind = (s.get("token") or "").strip(), s.get("bot") or "bale"
-        base = activity.BOT_BASE.get(kind)
+        base = activity.bot_base(kind)
         if not token or not base:
             await asyncio.sleep(30)
             continue
@@ -417,6 +587,8 @@ async def loop() -> None:
                         await asyncio.sleep(120)
                         continue
                     bot_id = me["result"]["id"]
+                    if kind == "telegram":
+                        await api.call("setMyCommands", commands=BOT_MENU_COMMANDS)
                 offset = db.core.get_setting("bot_offset", 0) or 0
                 # 25 s: a connection left idle longer across the border tends to be cut
                 r = await api.call("getUpdates", offset=offset, timeout=25, allowed_updates=ALLOWED_UPDATES)

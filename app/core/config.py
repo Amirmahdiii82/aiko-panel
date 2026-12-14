@@ -63,7 +63,7 @@ BACKUP_KEEP_DAYS = env_int("BACKUP_KEEP_DAYS", 30)
 BACKUP_TIME = env("BACKUP_TIME", "03:15")  # daily, Tehran time; empty = off
 
 # Comma separated module ids, in the order of the top bar. A module that is not listed is not imported at all.
-MODULES = [m.strip() for m in env("MODULES", "erp,pricing,media").split(",") if m.strip()]
+MODULES = [m.strip() for m in env("MODULES", "erp,pricing,media,content").split(",") if m.strip()]
 
 TIMEZONE = env("TIMEZONE", "Asia/Tehran")
 HOST = env("HOST", "127.0.0.1")
