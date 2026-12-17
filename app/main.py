@@ -147,68 +147,13 @@ def create_app() -> FastAPI:
 
     @app.post("/tg-relay/{method}", include_in_schema=False)
     async def tg_relay(method: str, request: Request):
-        import json as _json
-        import os
-
-        import httpx
+        from .core.tg_relay import relay_telegram_call
 
         secret = request.headers.get("x-aiko-secret", "")
         if not secret:
             raise HTTPException(401, "missing secret")
         body = await request.json()
-        proxy = (os.environ.get("IRAN_PROXY_URL") or "").strip() or None
-        tg_url = f"http://caddy:8081/tg-bot/{method}"
-        headers = {"X-Aiko-Secret": secret}
-
-        async def fetch_img(url: str) -> tuple[str, bytes, str]:
-            use_proxy = proxy if ("aikocosmetics.ir" in url or "aiko.infinitcode.ir" in url) else None
-            real_url = url.replace(
-                "https://aiko.infinitcode.ir/wp-uploads/",
-                "https://aikocosmetics.ir/wp-content/uploads/",
-            )
-            async with httpx.AsyncClient(proxy=use_proxy, trust_env=False, follow_redirects=True, timeout=25) as dl:
-                r = await dl.get(real_url)
-            if r.status_code != 200 or not r.content:
-                raise HTTPException(502, f"image download failed ({r.status_code}) for {real_url}")
-            ct = (r.headers.get("content-type") or "image/jpeg").split(";")[0].strip()
-            ext = "jpg" if "jpeg" in ct else (ct.split("/")[-1] if "/" in ct else "jpg")
-            return f"image.{ext}", r.content, ct
-
-        async with httpx.AsyncClient(trust_env=False, timeout=45) as tg:
-            if method == "sendPhoto" and isinstance(body.get("photo"), str) and body["photo"].startswith("http"):
-                fname, content, ct = await fetch_img(body["photo"])
-                data = {}
-                for k, v in body.items():
-                    if k == "photo" or v is None:
-                        continue
-                    if isinstance(v, (dict, list)):
-                        data[k] = _json.dumps(v, ensure_ascii=False)
-                    elif isinstance(v, bool):
-                        data[k] = "true" if v else "false"
-                    else:
-                        data[k] = str(v)
-                resp = await tg.post(tg_url, headers=headers, data=data, files={"photo": (fname, content, ct)})
-            elif method == "sendMediaGroup" and isinstance(body.get("media"), list):
-                files = {}
-                media_out = []
-                for idx, item in enumerate(body["media"]):
-                    item = dict(item)
-                    m = item.get("media")
-                    if isinstance(m, str) and m.startswith("http"):
-                        fname, content, ct = await fetch_img(m)
-                        attach_key = f"photo{idx}"
-                        ext = fname.split(".")[-1]
-                        files[attach_key] = (f"{attach_key}.{ext}", content, ct)
-                        item["media"] = f"attach://{attach_key}"
-                    media_out.append(item)
-                data = {"chat_id": str(body["chat_id"]), "media": _json.dumps(media_out, ensure_ascii=False)}
-                resp = await tg.post(tg_url, headers=headers, data=data, files=files)
-            else:
-                resp = await tg.post(tg_url, headers=headers, json=body)
-        return Response(
-            resp.content,
-            status_code=resp.status_code,
-            media_type=resp.headers.get("content-type", "application/json"),
-        )
+        content, status_code, media_type = await relay_telegram_call(method, body, secret)
+        return Response(content, status_code=status_code, media_type=media_type)
 
     return app
