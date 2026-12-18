@@ -218,3 +218,25 @@ def test_discount_api_endpoints(owner):
     r4 = owner.post("/api/pricing/discounts/products/301/exclude", json={"excluded": True}, headers=H)
     assert r4.status_code == 200
     assert owner.get("/api/pricing/discounts").json()["summary"]["excluded"] == 1
+
+
+def test_woo_client_uses_iran_proxy_env(monkeypatch):
+    captured = {}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setenv("IRAN_PROXY_URL", "http://iran-proxy:1081")
+    monkeypatch.setattr(discounts.httpx, "AsyncClient", FakeClient)
+
+    async def _run():
+        async with discounts._WooClient({"url": "https://aikocosmetics.ir", "key": "ck", "secret": "cs", "query_auth": False}):
+            pass
+
+    asyncio.run(_run())
+    assert captured["proxy"] == "http://iran-proxy:1081"
+    assert captured["trust_env"] is False

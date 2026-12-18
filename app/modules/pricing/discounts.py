@@ -11,6 +11,7 @@ Safety guarantees:
 """
 import asyncio
 import logging
+import os
 import statistics
 from collections import defaultdict
 
@@ -366,7 +367,9 @@ class _WooClient:
         self._client: httpx.AsyncClient | None = None
 
     async def __aenter__(self):
+        proxy = (os.environ.get("IRAN_PROXY_URL") or os.environ.get("HTTP_PROXY_URL") or "").strip() or None
         self._client = httpx.AsyncClient(
+            proxy=proxy,
             timeout=httpx.Timeout(45, connect=15),
             follow_redirects=True,
             trust_env=False,
