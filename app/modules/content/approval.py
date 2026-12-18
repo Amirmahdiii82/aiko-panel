@@ -232,7 +232,7 @@ async def handle_inline_callback(user: dict, data: str, *, chat_id=None):
         return Reply("دکمه نامعتبر است.", done=True)
     action, raw_id = parts[1], parts[2].strip()
 
-    if action in ("tgpub", "tgcancel", "tgedit"):
+    if action in ("tgpub", "tgcancel", "tgedit", "tgreel"):
         if not raw_id:
             return Reply("شناسه پست کانال معتبر نیست.", done=True)
         if action == "tgedit":
@@ -243,6 +243,17 @@ async def handle_inline_callback(user: dict, data: str, *, chat_id=None):
                 Reply(
                     "✏️ اصلاح مورد نظرت برای کپشن این پست کانال رو بنویس "
                     "(مثلاً: کوتاه‌ترش کن، لحنش رو خودمونی‌تر کن، یا روی تناژ نود تأکید کن):"
+                ),
+            )
+        if action == "tgreel":
+            return (
+                "flow",
+                "content:tg_reel",
+                {"queue_id": raw_id},
+                Reply(
+                    "🎬 لینک ریلز مرتبط اینستاگرام برای این محصول رو بفرست "
+                    "(مثلاً https://www.instagram.com/reel/...)؛\n"
+                    "یا اگر نمی‌خواهی دکمه ریلز داشته باشد، بنویس «حذف»:"
                 ),
             )
         n8n_action = "PUBLISH_NOW" if action == "tgpub" else "CANCEL"
@@ -620,10 +631,47 @@ class RawVideoStudioFlow(Flow):
         )
 
 
+class AttachReelFlow(Flow):
+    label = "🎬 لینک ریلز مرتبط"
+
+    def start(self, user: dict, state: dict) -> Reply:
+        return Reply("برای افزودن لینک ریلز، روی دکمه «🎬 لینک ریلز مرتبط» زیر همان کارت پیش‌نمایش در ربات بزنید.", done=True)
+
+    def handle(self, user: dict, state: dict, text: str | None = None, data: str | None = None, chat_id=None) -> Reply:
+        qid = (state.get("queue_id") or "").strip()
+        if not qid:
+            return Reply("شناسه پست پیدا نشد؛ دوباره از زیر کارت پیش‌نمایش دکمه لینک ریلز را بزنید.", done=True)
+        raw = (text or "").strip()
+        if raw in ("حذف", "پاک", "ندارد", "none", "-"):
+            reel_url = ""
+        elif "instagram.com/" in raw.lower() or "instagr.am/" in raw.lower():
+            reel_url = raw.split()[0]
+        else:
+            return Reply("لطفاً یک لینک معتبر اینستاگرام (مثل https://www.instagram.com/reel/...) بفرستید یا بنویسید «حذف»:")
+        ok, msg = asyncio.run(
+            bridge.post_to_n8n(
+                bridge.settings()["tg_admin_webhook"],
+                {
+                    "action": "SET_REEL",
+                    "queue_id": qid,
+                    "reel_url": reel_url,
+                    "admin_chat_id": str(chat_id or ""),
+                    "approved_by": user.get("name") or "admin",
+                },
+            )
+        )
+        if not ok:
+            return Reply(f"❌ ارسال لینک ریلز به n8n ناموفق بود: {msg}", done=True)
+        if reel_url:
+            return Reply("🎬 لینک ریلز مرتبط برای پست ثبت شد؛ دکمه ریلز زیر پست قرار می‌گیرد.", done=True)
+        return Reply("✅ دکمه ریلز حذف شد؛ پست فقط با آیدی اینستاگرام در فوتر منتشر می‌شود.", done=True)
+
+
 BOT_COMMANDS = {
     "tg_new": NewChannelPostFlow(),
     "tg_video": RawVideoStudioFlow(),
     "tg_edit": EditChannelPostFlow(),
+    "tg_reel": AttachReelFlow(),
     "blog_queue": Report("📝 صف مقالات بلاگ", queue_report),
     "blog_new": NewArticleFlow(),
     "blog_images": ImageSlotsFlow(),

@@ -367,3 +367,14 @@ async def test_telegram_channel_autopilot_callbacks_and_raw_video_flow(owner, mo
     assert posted[-1][1]["action"] == "RAW_VIDEO"
     assert posted[-1][1]["video_file_id"] == "BAACAgQAAxkBAAITestVideoFileId99"
     assert posted[-1][1]["product_hint"] == "تینت روود شید راسپبری"
+
+    # 5) Attach related Instagram Reel URL button
+    r_reel = await approval.handle_inline_callback(user, "content:tgreel:tg-abc-123", chat_id=2047621589)
+    assert isinstance(r_reel, tuple) and r_reel[1] == "content:tg_reel"
+    reel_reply = await asyncio.to_thread(
+        approval.AttachReelFlow().handle,
+        user, r_reel[2], text="https://www.instagram.com/reel/C9AbCdEf123/", chat_id=2047621589,
+    )
+    assert reel_reply.done is True
+    assert posted[-1][1]["action"] == "SET_REEL"
+    assert posted[-1][1]["reel_url"] == "https://www.instagram.com/reel/C9AbCdEf123/"
