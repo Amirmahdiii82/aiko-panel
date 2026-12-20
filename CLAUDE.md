@@ -44,3 +44,10 @@
   message unless the owner explicitly asks.
 - Commits are in the owner's name only, no `Co-Authored-By` trailer. `docs/audit/` is never committed.
 - Never touch `data/` or `aiko-backup-*`.
+
+## Operations & Server Access
+
+- All server credentials live in the gitignored `.env` file (see `.env.example` and `AGENTS.md`).
+- Check connections: `bash scripts/check-access.sh`
+- Aeza VPS operations: `bash scripts/aeza-ssh.sh {status|logs|restart|backup|cmd}`
+- Direct signed deploy (alternative to `#deploy` commit): `bash scripts/panel-deploy.sh` (only when explicitly asked to deploy).
