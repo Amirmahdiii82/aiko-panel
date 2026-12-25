@@ -17,11 +17,11 @@ Read `CLAUDE.md` and `ARCHITECTURE.md` before making code or UI changes. All rul
 | Run app locally | `.venv/bin/python -m app serve` (`http://127.0.0.1:8020`) |
 | Check Aeza server status & health | `bash scripts/aeza-ssh.sh status` |
 | View live panel logs | `bash scripts/aeza-ssh.sh logs 150` |
-| Restart panel service | `bash scripts/aeza-ssh.sh restart` |
+| Restart panel container | `bash scripts/aeza-ssh.sh restart` |
 | Trigger server DB backup | `bash scripts/aeza-ssh.sh backup` |
+| Deploy panel directly to Aeza (Docker rebuild) | `bash scripts/aeza-ssh.sh deploy` — **only when the user explicitly asks to deploy** |
 | Run custom command on Aeza | `bash scripts/aeza-ssh.sh cmd "<command>"` |
-| Deploy via GitHub Actions (recommended) | Commit on `main` with `#deploy` in the commit message and `git push` — **only when the user explicitly asks to deploy** |
-| Direct signed deploy (no SSH needed) | `bash scripts/panel-deploy.sh` (uses `DEPLOY_SECRET` from `.env`) |
+| Deploy via GitHub Actions (legacy webhook, if configured) | Commit on `main` with `#deploy` in the commit message and `git push` |
 
 ## Safety Rules
 

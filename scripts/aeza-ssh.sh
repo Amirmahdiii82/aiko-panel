@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Safe SSH wrapper for the Aeza server running aiko-panel.
+# Safe SSH wrapper for the Aeza server (Docker stack in /opt/aiko-n8n running aiko-panel, n8n, caddy, iran-proxy).
 # Reads AEZA_SSH_HOST, AEZA_SSH_PORT, AEZA_SSH_USER, AEZA_SSH_KEY from .env
 #
 # Usage:
-#   bash scripts/aeza-ssh.sh status          # systemd service status + healthz
+#   bash scripts/aeza-ssh.sh status          # docker containers + healthz
 #   bash scripts/aeza-ssh.sh logs [N]        # last N lines of aiko-panel logs (default 100)
-#   bash scripts/aeza-ssh.sh restart         # restart aiko-panel service
-#   bash scripts/aeza-ssh.sh backup          # trigger immediate DB backup on server
+#   bash scripts/aeza-ssh.sh restart         # restart aiko-panel container
+#   bash scripts/aeza-ssh.sh backup          # trigger immediate DB backup inside container
+#   bash scripts/aeza-ssh.sh deploy          # pull/sync code, rebuild aiko-panel Docker image & recreate container
 #   bash scripts/aeza-ssh.sh cmd "<command>" # run an arbitrary command on the server
 #   bash scripts/aeza-ssh.sh shell           # open interactive SSH shell
 set -euo pipefail
@@ -43,17 +44,33 @@ shift || true
 
 case "$ACTION" in
   status)
-    ssh "${SSH_OPTS[@]}" "$TARGET" 'systemctl is-active aiko-panel aiko-panel-deploy caddy; curl -fsS http://127.0.0.1:8020/healthz; echo; cat /opt/aiko-panel/.deployed 2>/dev/null || true'
+    ssh "${SSH_OPTS[@]}" "$TARGET" 'docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"; echo "--- healthz ---"; curl -fsS http://127.0.0.1:8020/healthz; echo'
     ;;
   logs)
     LINES="${1:-100}"
-    ssh "${SSH_OPTS[@]}" "$TARGET" "journalctl -u aiko-panel -n ${LINES} --no-pager"
+    ssh "${SSH_OPTS[@]}" "$TARGET" "docker logs --tail ${LINES} aiko-panel"
     ;;
   restart)
-    ssh "${SSH_OPTS[@]}" "$TARGET" 'sudo systemctl restart aiko-panel && sleep 2 && curl -fsS http://127.0.0.1:8020/healthz && echo'
+    ssh "${SSH_OPTS[@]}" "$TARGET" 'cd /opt/aiko-n8n && docker compose restart aiko-panel && sleep 3 && curl -fsS http://127.0.0.1:8020/healthz && echo'
     ;;
   backup)
-    ssh "${SSH_OPTS[@]}" "$TARGET" 'cd /opt/aiko-panel && sudo -u aiko .venv/bin/python -m app backup'
+    ssh "${SSH_OPTS[@]}" "$TARGET" 'docker exec aiko-panel python -m app backup'
+    ;;
+  deploy)
+    echo "==> Syncing committed code to /opt/aiko-panel and rebuilding Docker image..."
+    cd "$ROOT_DIR"
+    [[ -z $(git status --porcelain) ]] || { echo "Commit your changes first (only committed code is deployed)"; exit 1; }
+    git archive HEAD | ssh "${SSH_OPTS[@]}" "$TARGET" '
+      set -euo pipefail
+      TMP=$(mktemp -d)
+      trap "rm -rf $TMP" EXIT
+      tar -x -C "$TMP"
+      rsync -a --delete --exclude /data/ --exclude /.env "$TMP/" /opt/aiko-panel/
+      docker build -t aiko-panel:latest /opt/aiko-panel
+      cd /opt/aiko-n8n && docker compose up -d --force-recreate aiko-panel
+      sleep 3
+      curl -fsS http://127.0.0.1:8020/healthz && echo
+    '
     ;;
   cmd)
     [[ $# -gt 0 ]] || { echo "Usage: $0 cmd \"<remote command>\""; exit 1; }
@@ -64,7 +81,7 @@ case "$ACTION" in
     ;;
   *)
     echo "Unknown action: $ACTION"
-    echo "Valid actions: status | logs [N] | restart | backup | cmd \"...\" | shell"
+    echo "Valid actions: status | logs [N] | restart | backup | deploy | cmd \"...\" | shell"
     exit 1
     ;;
 esac
