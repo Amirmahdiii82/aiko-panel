@@ -378,3 +378,48 @@ async def test_telegram_channel_autopilot_callbacks_and_raw_video_flow(owner, mo
     assert reel_reply.done is True
     assert posted[-1][1]["action"] == "SET_REEL"
     assert posted[-1][1]["reel_url"] == "https://www.instagram.com/reel/C9AbCdEf123/"
+
+
+@pytest.mark.anyio
+async def test_wp_mcp_call_uses_iran_proxy_and_retries(owner, monkeypatch):
+    monkeypatch.setenv("IRAN_PROXY_URL", "http://iran-proxy:1081")
+    monkeypatch.setattr(
+        bridge,
+        "settings",
+        lambda: {"wp_mcp_url": "https://aikocosmetics.ir/wp-json/easy-mcp-ai/v1/mcp", "wp_mcp_token": "wpmcp_test"},
+    )
+    seen_proxies = []
+    attempts = {"n": 0}
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {"result": {"content": [{"text": json.dumps({"ok": True, "id": 42})}]}}
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            seen_proxies.append(kwargs.get("proxy"))
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, **kwargs):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise media_slots.httpx.ConnectError("transient proxy reset")
+            return FakeResponse()
+
+    monkeypatch.setattr(media_slots.httpx, "AsyncClient", FakeClient)
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(media_slots.asyncio, "sleep", no_sleep)
+    res = await media_slots.wp_mcp_call("wp_upload_media", {"filename": "a.webp"})
+    assert res == {"ok": True, "id": 42}
+    assert attempts["n"] == 2
+    assert seen_proxies == ["http://iran-proxy:1081", "http://iran-proxy:1081"]

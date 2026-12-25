@@ -1,4 +1,5 @@
 """AI image slot prompts, WebP optimization, and direct WordPress draft placement."""
+import asyncio
 import base64
 import html
 import io
@@ -9,6 +10,7 @@ import re
 import httpx
 from PIL import Image, ImageOps
 
+from ...core import config as core_config
 from ...core import integrations
 from . import bridge, db
 
@@ -240,12 +242,25 @@ async def wp_mcp_call(tool_name: str, arguments: dict) -> dict:
         "Content-Type": "application/json",
         "User-Agent": integrations.UA,
     }
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=10), trust_env=False) as client:
-            r = await client.post(url, json=rpc_payload, headers=headers)
-    except httpx.HTTPError as exc:
-        log.warning("WP MCP request failed (%s): %s", tool_name, exc)
-        raise MediaSlotError(f"اتصال به وردپرس برقرار نشد ({exc.__class__.__name__}).") from exc
+    iran_proxy = (core_config.env("IRAN_PROXY_URL") or core_config.env("HTTP_PROXY_URL") or "").strip() or None
+    last_exc: httpx.HTTPError | None = None
+    r = None
+    for attempt in range(3):
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(45, connect=15),
+                proxy=iran_proxy,
+                trust_env=False,
+            ) as client:
+                r = await client.post(url, json=rpc_payload, headers=headers)
+            break
+        except httpx.HTTPError as exc:
+            last_exc = exc
+            log.warning("WP MCP request failed (%s, attempt %d/3): %s", tool_name, attempt + 1, exc)
+            if attempt < 2:
+                await asyncio.sleep(0.8)
+    if r is None:
+        raise MediaSlotError(f"اتصال به وردپرس برقرار نشد ({last_exc.__class__.__name__}).") from last_exc
 
     if r.status_code != 200:
         raise MediaSlotError(f"خطای وردپرس در اجرای {tool_name} (HTTP {r.status_code}).")
