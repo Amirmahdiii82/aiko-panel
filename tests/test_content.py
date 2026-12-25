@@ -472,3 +472,35 @@ async def test_upload_slot_image_prefers_wp_rest_when_configured(owner, monkeypa
     assert res_s1["images"][1]["uploaded"] is True
     assert 'data-aiko-slot="slot_1"' in wp_state["content"]
     assert any(m == "POST" and ep == "media" and has_bytes for m, ep, has_bytes, _ in calls)
+
+
+@pytest.mark.anyio
+async def test_article_queue_and_image_done_show_approval_buttons(owner):
+    art = db.upsert_review_request({
+        "pipeline_run_id": "run-btn-check-1",
+        "wp_post_id": 715,
+        "title": "بهترین رژگونه استیکی شیگلم",
+        "slug": "best-sheglam-stick-blush",
+        "focus_keyword": "رژگونه استیکی",
+        "qc_status": "PASS",
+    })
+    user = {"id": 1, "name": "تینا", "is_admin": 1}
+
+    # Queue flow returns interactive buttons for each article
+    q_reply = approval.ArticleQueueFlow().start(user, {})
+    assert q_reply.done is True
+    flat_cbs = [cb for row in q_reply.buttons for _, cb in row]
+    assert f"content:card:{art['id']}" in flat_cbs
+
+    # Tapping content:card:<id> returns the approval buttons including approve
+    card_reply = await approval.handle_inline_callback(user, f"content:card:{art['id']}")
+    assert card_reply.done is True
+    card_cbs = [cb for row in card_reply.buttons for _, cb in row]
+    assert f"content:approve:{art['id']}" in card_cbs
+    assert f"content:images:{art['id']}" in card_cbs
+
+    # Closing ImageSlotsFlow also returns the approval buttons right below
+    done_reply = approval.ImageSlotsFlow().handle(user, {"article_id": art["id"], "active_slot": "cover"}, data="done:1")
+    assert done_reply.done is True
+    done_cbs = [cb for row in done_reply.buttons for _, cb in row]
+    assert f"content:approve:{art['id']}" in done_cbs

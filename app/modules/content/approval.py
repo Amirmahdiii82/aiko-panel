@@ -71,6 +71,23 @@ def format_review_message(article: dict) -> str:
     return "\n".join(lines)[:3800]
 
 
+def _approval_button_rows(article: dict) -> list[list[tuple[str, str]]]:
+    done_imgs, total_imgs = _slot_counts(article)
+    art_id = article["id"]
+    rows: list[list[tuple[str, str]]] = [
+        [(f"🖼 پرامپت‌ها و ارسال عکس ({done_imgs}/{total_imgs})", f"content:images:{art_id}")],
+    ]
+    if article.get("status") != "published":
+        rows.append([("✅ تأیید و انتشار نهایی", f"content:approve:{art_id}")])
+        rows.append([
+            ("✏️ درخواست اصلاح متن", f"content:revise:{art_id}"),
+            ("🗑 رد پیش‌نویس", f"content:reject:{art_id}"),
+        ])
+    if article.get("revision_count"):
+        rows.append([("↩️ بازگردانی نسخه قبلی وردپرس", f"content:undo:{art_id}")])
+    return rows
+
+
 def approval_keyboard(article_id: int, *, done_imgs: int = 0, total_imgs: int = 3, has_revisions: bool = False) -> dict:
     rows = [
         [{"text": f"🖼 پرامپت‌ها و ارسال عکس ({done_imgs}/{total_imgs})", "callback_data": f"content:images:{article_id}"}],
@@ -279,6 +296,9 @@ async def handle_inline_callback(user: dict, data: str, *, chat_id=None):
     if not article:
         return Reply("این مورد دیگر وجود ندارد.", done=True)
 
+    if action == "card":
+        return Reply(format_review_message(article), buttons=_approval_button_rows(article), done=True)
+
     if action == "write":
         ok, msg = await start_production(art_id, user=user)
         if not ok:
@@ -394,7 +414,9 @@ class ImageSlotsFlow(Flow):
             preview = art.get("preview_url") or ""
             return Reply(
                 f"✅ مدیریت عکس‌های مقاله «{art['title']}» بسته شد ({done} از {total} عکس ثبت شده).\n"
-                + (f"👁 پیش‌نمایش در سایت:\n{preview}" if preview else ""),
+                + (f"👁 پیش‌نمایش در سایت:\n{preview}\n\n" if preview else "\n")
+                + "از دکمه‌های زیر می‌توانی مقاله را تأیید و منتشر کنی یا اصلاح بفرستی:",
+                buttons=_approval_button_rows(art),
                 done=True,
             )
 
@@ -429,7 +451,8 @@ class ImageSlotsFlow(Flow):
                     f"🎉 عکس «{uploaded_slot['label_fa']}» به WebP تبدیل و در وردپرس جاگذاری شد!\n"
                     f"✅ هر {len(slots)} عکس مقاله کامل شد.\n\n"
                     + (f"👁 پیش‌نمایش نهایی مقاله با عکس‌ها:\n{preview}\n\n" if preview else "")
-                    + "در صورت رضایت، از کارت بررسی دکمه «✅ تأیید و انتشار نهایی» را بزنید.",
+                    + "در صورت رضایت، همین زیر روی «✅ تأیید و انتشار نهایی» بزن:",
+                    buttons=_approval_button_rows(updated),
                     done=True,
                 )
             next_slot = remaining[0]
@@ -520,6 +543,30 @@ class NewArticleFlow(Flow):
         return Reply("لطفاً یکی از گزینه‌ها را انتخاب کنید.")
 
 
+class ArticleQueueFlow(Flow):
+    label = "📝 صف مقالات بلاگ"
+
+    def start(self, user: dict, state: dict) -> Reply:
+        articles = db.list_articles(limit=8)
+        if not articles:
+            return Reply("📝 هنوز هیچ پیش‌نویس یا مقاله‌ای ثبت نشده است.", done=True)
+        buttons: list[list[tuple[str, str]]] = []
+        for a in articles[:6]:
+            st_icon = STATUS_FA.get(a["status"], a["status"]).split()[0]
+            if a["status"] == "pending_topic":
+                buttons.append([(f"✍️ نگارش #{a['id']}: {a['title'][:28]}", f"content:write:{a['id']}")])
+            else:
+                buttons.append([(f"{st_icon} مدیریت #{a['id']}: {a['title'][:28]}", f"content:card:{a['id']}")])
+        return Reply(
+            queue_report() + "\n\n👇 روی هر مقاله بزن تا دکمه‌های تأیید انتشار، عکس‌ها و اصلاحیه باز شود:",
+            buttons=buttons,
+            done=True,
+        )
+
+    def handle(self, user: dict, state: dict, text: str | None = None, data: str | None = None) -> Reply:
+        return self.start(user, state)
+
+
 class EditChannelPostFlow(Flow):
     label = "✏️ ویرایش پست کانال"
 
@@ -547,7 +594,7 @@ class EditChannelPostFlow(Flow):
         )
         if not ok:
             return Reply(f"❌ ارسال اصلاحیه به n8n ناموفق بود: {msg}", done=True)
-        return Reply("✏️ اصلاحیه برای Nemotron 3 Ultra ارسال شد؛ چند لحظه دیگر پیش‌نمایش جدید برایت می‌آید.", done=True)
+        return Reply("✏️ اصلاحیه برای هوش مصنوعی ارسال شد؛ چند لحظه دیگر پیش‌نمایش جدید برایت می‌آید.", done=True)
 
 
 class NewChannelPostFlow(Flow):
@@ -672,7 +719,7 @@ BOT_COMMANDS = {
     "tg_video": RawVideoStudioFlow(),
     "tg_edit": EditChannelPostFlow(),
     "tg_reel": AttachReelFlow(),
-    "blog_queue": Report("📝 صف مقالات بلاگ", queue_report),
+    "blog_queue": ArticleQueueFlow(),
     "blog_new": NewArticleFlow(),
     "blog_images": ImageSlotsFlow(),
     "revise": ReviseFlow(),

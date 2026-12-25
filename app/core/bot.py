@@ -272,7 +272,11 @@ def _user_message(cmd: str, exc: Exception) -> str | None:
 
 async def _send_reply(api: _Api, chat_id, reply: Reply) -> None:
     if reply.done:
-        await api.send(chat_id, reply.text, reply_markup=keyboard())
+        if reply.buttons:
+            rows = [[{"text": label, "callback_data": data} for label, data in row] for row in reply.buttons]
+            await api.send(chat_id, reply.text, reply_markup={"inline_keyboard": rows})
+        else:
+            await api.send(chat_id, reply.text, reply_markup=keyboard())
         return
     rows = [[{"text": label, "callback_data": data} for label, data in row] for row in reply.buttons]
     rows.append([{"text": CANCEL[0], "callback_data": CANCEL[1]}])
@@ -453,32 +457,33 @@ async def _callback(api: _Api, cq: dict) -> None:
         _save_state(chat_id, None)
         await _run_command(api, chat_id, data[4:])
         return
-    if not state or not state.get("flow"):
-        # Out-of-flow module inline buttons (e.g. content:approve:42 from an n8n review notification)
-        prefix = data.partition(":")[0]
-        mod = modules.get(prefix)
-        if mod and mod.bot_callback:
-            user = _panel_user(chat_id)
-            if not user:
-                await _ask_who(api, chat_id)
-                return
-            try:
-                cb_params = inspect.signature(mod.bot_callback).parameters
-                res = mod.bot_callback(user, data, chat_id=chat_id) if "chat_id" in cb_params else mod.bot_callback(user, data)
-                if asyncio.iscoroutine(res):
-                    res = await res
-            except Exception as exc:
-                log.exception("bot callback %s failed", data)
-                msg = _user_message(data, exc) or "خطایی پیش آمد؛ دوباره امتحان کنید."
-                await api.send(chat_id, f"❌ {msg}", reply_markup=keyboard())
-                return
-            if isinstance(res, tuple) and len(res) == 4 and res[0] == "flow":
-                _, flow_cmd, flow_st, reply = res
-                _save_state(chat_id, None if reply.done else {"flow": flow_cmd, "st": flow_st})
-                await _send_reply(api, chat_id, reply)
-            elif isinstance(res, Reply):
-                await _send_reply(api, chat_id, res)
+    prefix = data.partition(":")[0]
+    mod = modules.get(prefix) if ":" in data else None
+    if mod and mod.bot_callback:
+        # Out-of-flow module inline buttons (e.g. content:approve:42) work even if another flow was open.
+        _save_state(chat_id, None)
+        user = _panel_user(chat_id)
+        if not user:
+            await _ask_who(api, chat_id)
             return
+        try:
+            cb_params = inspect.signature(mod.bot_callback).parameters
+            res = mod.bot_callback(user, data, chat_id=chat_id) if "chat_id" in cb_params else mod.bot_callback(user, data)
+            if asyncio.iscoroutine(res):
+                res = await res
+        except Exception as exc:
+            log.exception("bot callback %s failed", data)
+            msg = _user_message(data, exc) or "خطایی پیش آمد؛ دوباره امتحان کنید."
+            await api.send(chat_id, f"❌ {msg}", reply_markup=keyboard())
+            return
+        if isinstance(res, tuple) and len(res) == 4 and res[0] == "flow":
+            _, flow_cmd, flow_st, reply = res
+            _save_state(chat_id, None if reply.done else {"flow": flow_cmd, "st": flow_st})
+            await _send_reply(api, chat_id, reply)
+        elif isinstance(res, Reply):
+            await _send_reply(api, chat_id, res)
+        return
+    if not state or not state.get("flow"):
         await api.send(chat_id, "این دکمه قدیمی است؛ از دکمه‌های پایین دوباره شروع کنید.", reply_markup=keyboard())
         return
     await _continue_flow(api, chat_id, state, data=data)
