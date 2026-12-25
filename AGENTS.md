@@ -23,6 +23,13 @@ Read `CLAUDE.md` and `ARCHITECTURE.md` before making code or UI changes. All rul
 | Run custom command on Aeza | `bash scripts/aeza-ssh.sh cmd "<command>"` |
 | Deploy via GitHub Actions (legacy webhook, if configured) | Commit on `main` with `#deploy` in the commit message and `git push` |
 
+## Team Git Sync Workflow (Mandatory — Multiple Contributors)
+
+Multiple people/agents work on this repository concurrently:
+1. **Before starting any task or edit:** always run `git pull --rebase origin main` (check `git status` first) so you never overwrite a teammate's changes.
+2. **After finishing and verifying your work:** commit cleanly and run `git push origin main` (never leave completed work unpushed; if push is rejected, run `git pull --rebase origin main` and push again).
+3. **Never** include `#deploy` in a commit message unless the user explicitly asks to deploy.
+
 ## Safety Rules
 
 1. **NEVER** commit `.env`, `data/`, `aiko-backup-*`, or `aiko-db-*.zip`.

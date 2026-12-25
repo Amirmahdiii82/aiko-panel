@@ -47,6 +47,7 @@
 
 ## Operations & Server Access
 
+- **Team Git Sync (Mandatory):** Multiple people work on this repo — always `git pull --rebase origin main` before starting any task, and commit + `git push origin main` when done.
 - All server credentials live in the gitignored `.env` file (see `.env.example` and `AGENTS.md`).
 - Check connections: `bash scripts/check-access.sh`
 - Aeza VPS operations: `bash scripts/aeza-ssh.sh {status|logs|restart|backup|cmd}`
