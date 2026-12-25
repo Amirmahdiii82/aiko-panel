@@ -37,6 +37,9 @@ def settings() -> dict:
         "bridge_secret": (s.get("bridge_secret") or core_config.env("AIKO_BRIDGE_SECRET")).strip(),
         "wp_mcp_url": (s.get("wp_mcp_url") or core_config.env("WP_MCP_URL") or "https://aikocosmetics.ir/wp-json/easy-mcp-ai/v1/mcp").strip(),
         "wp_mcp_token": (s.get("wp_mcp_token") or core_config.env("WP_MCP_TOKEN")).strip(),
+        "wp_url": (s.get("wp_url") or core_config.env("WP_URL") or core_config.env("WOO_URL") or "https://aikocosmetics.ir").strip().rstrip("/"),
+        "wp_app_user": (s.get("wp_app_user") or core_config.env("WP_APP_USER")).strip(),
+        "wp_app_password": (s.get("wp_app_password") or core_config.env("WP_APP_PASSWORD")).strip(),
     }
 
 
@@ -51,20 +54,23 @@ def public_settings() -> dict:
         "configured": bool(s["n8n_base_url"] and s["bridge_secret"]),
         "wp_mcp_url": s["wp_mcp_url"],
         "wp_mcp_configured": bool(s["wp_mcp_token"]),
+        "wp_rest_configured": bool(s["wp_app_user"] and s["wp_app_password"]),
     }
 
 
 def save_settings(changes: dict) -> dict:
     current = db.database.get_setting(SETTINGS_KEY, {}) or {}
-    for k in ("n8n_base_url", "trigger_webhook", "produce_webhook", "publish_webhook", "wp_mcp_url"):
+    for k in ("n8n_base_url", "trigger_webhook", "produce_webhook", "publish_webhook", "wp_mcp_url", "wp_url", "wp_app_user"):
         if k in changes and isinstance(changes[k], str) and changes[k].strip():
-            current[k] = changes[k].strip().rstrip("/")
+            current[k] = changes[k].strip().rstrip("/") if k != "wp_app_user" else changes[k].strip()
     if changes.get("regenerate_secret"):
         current["bridge_secret"] = secrets.token_hex(32)
     elif isinstance(changes.get("bridge_secret"), str) and changes["bridge_secret"].strip():
         current["bridge_secret"] = changes["bridge_secret"].strip()
     if isinstance(changes.get("wp_mcp_token"), str) and changes["wp_mcp_token"].strip():
         current["wp_mcp_token"] = changes["wp_mcp_token"].strip()
+    if isinstance(changes.get("wp_app_password"), str) and changes["wp_app_password"].strip():
+        current["wp_app_password"] = changes["wp_app_password"].strip()
     db.database.set_setting(SETTINGS_KEY, current)
     return public_settings()
 

@@ -223,6 +223,73 @@ def inject_or_replace_slot_html(content_html: str, slot_key: str, *, media_id: i
     return (body.rstrip() + "\n\n" + block).strip()
 
 
+def _iran_proxy() -> str | None:
+    return (core_config.env("IRAN_PROXY_URL") or core_config.env("HTTP_PROXY_URL") or "").strip() or None
+
+
+def _wp_rest_creds() -> tuple[str, str, str]:
+    s = bridge.settings()
+    wp_url = (s.get("wp_url") or "https://aikocosmetics.ir").strip().rstrip("/")
+    return wp_url, (s.get("wp_app_user") or "").strip(), (s.get("wp_app_password") or "").strip()
+
+
+async def wp_rest_request(
+    method: str,
+    endpoint: str,
+    *,
+    content: bytes | None = None,
+    json_body: dict | None = None,
+    extra_headers: dict[str, str] | None = None,
+) -> dict | list:
+    """Call WordPress REST API (/wp-json/wp/v2/...) via Application Password & IRAN_PROXY_URL."""
+    wp_url, user, password = _wp_rest_creds()
+    if not user or not password:
+        raise MediaSlotError("نام کاربری یا رمز برنامه وردپرس (WP_APP_USER / WP_APP_PASSWORD) تنظیم نشده است.")
+    url = f"{wp_url}/wp-json/wp/v2/{endpoint.lstrip('/')}"
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": integrations.UA,
+    }
+    if extra_headers:
+        headers.update(extra_headers)
+    proxy = _iran_proxy()
+    last_exc: httpx.HTTPError | None = None
+    r = None
+    for attempt in range(3):
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(45, connect=15),
+                proxy=proxy,
+                trust_env=False,
+            ) as client:
+                r = await client.request(
+                    method,
+                    url,
+                    auth=(user, password),
+                    headers=headers,
+                    content=content,
+                    json=json_body,
+                )
+            break
+        except httpx.HTTPError as exc:
+            last_exc = exc
+            log.warning("WP REST request failed (%s %s, attempt %d/3): %s", method, endpoint, attempt + 1, exc)
+            if attempt < 2:
+                await asyncio.sleep(0.8)
+    if r is None:
+        raise MediaSlotError(f"اتصال به وردپرس برقرار نشد ({last_exc.__class__.__name__}).") from last_exc
+    if r.status_code not in (200, 201):
+        detail = ""
+        try:
+            err = r.json()
+            if isinstance(err, dict) and err.get("message"):
+                detail = f": {err['message']}"
+        except ValueError:
+            pass
+        raise MediaSlotError(f"خطای وردپرس (HTTP {r.status_code}){detail}")
+    return r.json()
+
+
 async def wp_mcp_call(tool_name: str, arguments: dict) -> dict:
     """Invoke a WordPress Easy MCP AI tool directly from Aiko Panel."""
     s = bridge.settings()
@@ -242,7 +309,7 @@ async def wp_mcp_call(tool_name: str, arguments: dict) -> dict:
         "Content-Type": "application/json",
         "User-Agent": integrations.UA,
     }
-    iran_proxy = (core_config.env("IRAN_PROXY_URL") or core_config.env("HTTP_PROXY_URL") or "").strip() or None
+    iran_proxy = _iran_proxy()
     last_exc: httpx.HTTPError | None = None
     r = None
     for attempt in range(3):
@@ -293,51 +360,99 @@ async def upload_slot_image(article_id: int, slot_key: str, raw_bytes: bytes, fi
     webp_bytes = optimize_to_webp(raw_bytes, max_width=1280 if slot_key == "cover" else 1200)
     slug = re.sub(r"[^a-z0-9-]+", "-", (art.get("slug") or f"post-{wp_post_id}").lower()).strip("-") or f"post-{wp_post_id}"
     wp_filename = f"{slug}-{slot_key}.webp"
+    img_title = target.get("label_fa") or art.get("title") or wp_filename
+    img_alt = target.get("alt_fa") or art.get("title") or ""
 
-    uploaded = await wp_mcp_call(
-        "wp_upload_media",
-        {
-            "filename": wp_filename,
-            "content_base64": base64.b64encode(webp_bytes).decode("ascii"),
-            "title": target.get("label_fa") or art.get("title") or wp_filename,
-            "alt_text": target.get("alt_fa") or art.get("title") or "",
-        },
-    )
-    media_obj = uploaded.get("media") if isinstance(uploaded.get("media"), dict) else uploaded
-    media_id = media_obj.get("id") or media_obj.get("media_id")
-    source_url = (
-        media_obj.get("source_url")
-        or media_obj.get("url")
-        or (media_obj.get("guid") or {}).get("rendered")
-        or ""
-    )
-    if not media_id:
-        raise MediaSlotError("آپلود عکس در رسانه وردپرس انجام نشد.")
+    _, wp_user, wp_pass = _wp_rest_creds()
+    use_rest = bool(wp_user and wp_pass)
 
-    if slot_key == "cover":
-        await wp_mcp_call("wp_update_post", {"post_id": int(wp_post_id), "featured_media": int(media_id)})
-    else:
-        full = await wp_mcp_call("wp_get_post_full", {"id": int(wp_post_id), "context": "edit"})
-        post_obj = full.get("post") if isinstance(full.get("post"), dict) else full
-        cur_html = (
-            (post_obj.get("content") or {}).get("raw")
-            or (post_obj.get("content") or {}).get("rendered")
+    if use_rest:
+        media_obj = await wp_rest_request(
+            "POST",
+            "media",
+            content=webp_bytes,
+            extra_headers={
+                "Content-Type": "image/webp",
+                "Content-Disposition": f'attachment; filename="{wp_filename}"',
+            },
+        )
+        media_id = media_obj.get("id") if isinstance(media_obj, dict) else None
+        source_url = (
+            (media_obj.get("source_url") if isinstance(media_obj, dict) else "")
+            or ((media_obj.get("guid") or {}).get("rendered") if isinstance(media_obj, dict) else "")
             or ""
         )
-        if not cur_html:
-            raise MediaSlotError("خواندن متن پیش‌نویس از وردپرس ناموفق بود.")
-        if not source_url:
-            m_info = await wp_mcp_call("wp_get_media", {"media_id": int(media_id)})
-            m_inner = m_info.get("media") if isinstance(m_info.get("media"), dict) else m_info
-            source_url = m_inner.get("source_url") or m_inner.get("url") or ""
-        updated_html = inject_or_replace_slot_html(
-            cur_html,
-            slot_key,
-            media_id=int(media_id),
-            image_url=source_url,
-            alt_fa=target.get("alt_fa") or art.get("title") or "",
+        if not media_id:
+            raise MediaSlotError("آپلود عکس در رسانه وردپرس انجام نشد.")
+        try:
+            await wp_rest_request("POST", f"media/{int(media_id)}", json_body={"title": img_title, "alt_text": img_alt})
+        except MediaSlotError as exc:
+            log.warning("Could not update media alt/title for #%s: %s", media_id, exc)
+
+        if slot_key == "cover":
+            await wp_rest_request("POST", f"posts/{int(wp_post_id)}", json_body={"featured_media": int(media_id)})
+        else:
+            post_obj = await wp_rest_request("GET", f"posts/{int(wp_post_id)}?context=edit")
+            cur_html = (
+                ((post_obj.get("content") or {}).get("raw") if isinstance(post_obj, dict) else "")
+                or ((post_obj.get("content") or {}).get("rendered") if isinstance(post_obj, dict) else "")
+                or ""
+            )
+            if not cur_html:
+                raise MediaSlotError("خواندن متن پیش‌نویس از وردپرس ناموفق بود.")
+            updated_html = inject_or_replace_slot_html(
+                cur_html,
+                slot_key,
+                media_id=int(media_id),
+                image_url=source_url,
+                alt_fa=img_alt,
+            )
+            await wp_rest_request("POST", f"posts/{int(wp_post_id)}", json_body={"content": updated_html})
+    else:
+        uploaded = await wp_mcp_call(
+            "wp_upload_media",
+            {
+                "filename": wp_filename,
+                "content_base64": base64.b64encode(webp_bytes).decode("ascii"),
+                "title": img_title,
+                "alt_text": img_alt,
+            },
         )
-        await wp_mcp_call("wp_update_post", {"post_id": int(wp_post_id), "content": updated_html})
+        media_obj = uploaded.get("media") if isinstance(uploaded.get("media"), dict) else uploaded
+        media_id = media_obj.get("id") or media_obj.get("media_id")
+        source_url = (
+            media_obj.get("source_url")
+            or media_obj.get("url")
+            or (media_obj.get("guid") or {}).get("rendered")
+            or ""
+        )
+        if not media_id:
+            raise MediaSlotError("آپلود عکس در رسانه وردپرس انجام نشد.")
+
+        if slot_key == "cover":
+            await wp_mcp_call("wp_update_post", {"post_id": int(wp_post_id), "featured_media": int(media_id)})
+        else:
+            full = await wp_mcp_call("wp_get_post_full", {"id": int(wp_post_id), "context": "edit"})
+            post_obj = full.get("post") if isinstance(full.get("post"), dict) else full
+            cur_html = (
+                (post_obj.get("content") or {}).get("raw")
+                or (post_obj.get("content") or {}).get("rendered")
+                or ""
+            )
+            if not cur_html:
+                raise MediaSlotError("خواندن متن پیش‌نویس از وردپرس ناموفق بود.")
+            if not source_url:
+                m_info = await wp_mcp_call("wp_get_media", {"media_id": int(media_id)})
+                m_inner = m_info.get("media") if isinstance(m_info.get("media"), dict) else m_info
+                source_url = m_inner.get("source_url") or m_inner.get("url") or ""
+            updated_html = inject_or_replace_slot_html(
+                cur_html,
+                slot_key,
+                media_id=int(media_id),
+                image_url=source_url,
+                alt_fa=img_alt,
+            )
+            await wp_mcp_call("wp_update_post", {"post_id": int(wp_post_id), "content": updated_html})
 
     target["uploaded"] = True
     target["media_id"] = int(media_id)

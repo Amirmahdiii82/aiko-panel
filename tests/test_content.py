@@ -423,3 +423,52 @@ async def test_wp_mcp_call_uses_iran_proxy_and_retries(owner, monkeypatch):
     assert res == {"ok": True, "id": 42}
     assert attempts["n"] == 2
     assert seen_proxies == ["http://iran-proxy:1081", "http://iran-proxy:1081"]
+
+
+@pytest.mark.anyio
+async def test_upload_slot_image_prefers_wp_rest_when_configured(owner, monkeypatch):
+    art = db.upsert_review_request({
+        "pipeline_run_id": "run-rest-upload-1",
+        "wp_post_id": 710,
+        "title": "راهنمای مداد لب زرشکی",
+        "slug": "burgundy-lip-liner-guide",
+        "focus_keyword": "مداد لب زرشکی",
+        "qc_status": "PASS",
+    })
+    monkeypatch.setenv("WP_APP_USER", "aiko_admin")
+    monkeypatch.setenv("WP_APP_PASSWORD", "app-pass-123")
+
+    calls = []
+    wp_state = {
+        "featured_media": 0,
+        "content": "<p>مقدمه</p>\n<!-- AIKO_IMAGE_SLOT_1 -->\n<h2>بخش دوم</h2>",
+    }
+
+    async def fake_rest(method, endpoint, *, content=None, json_body=None, extra_headers=None):
+        calls.append((method, endpoint, bool(content), json_body))
+        if method == "POST" and endpoint == "media":
+            return {"id": 801, "source_url": "https://aikocosmetics.ir/wp-content/uploads/burgundy.webp"}
+        if method == "POST" and endpoint == "media/801":
+            return {"id": 801}
+        if method == "GET" and endpoint.startswith("posts/710"):
+            return {"id": 710, "content": {"raw": wp_state["content"]}}
+        if method == "POST" and endpoint == "posts/710":
+            if "featured_media" in (json_body or {}):
+                wp_state["featured_media"] = json_body["featured_media"]
+            if "content" in (json_body or {}):
+                wp_state["content"] = json_body["content"]
+            return {"id": 710}
+        return {}
+
+    monkeypatch.setattr(media_slots, "wp_rest_request", fake_rest)
+
+    # Cover upload via WP REST
+    res_cov = await media_slots.upload_slot_image(art["id"], "cover", _sample_png_bytes(), "cover.png")
+    assert res_cov["images"][0]["uploaded"] is True
+    assert wp_state["featured_media"] == 801
+
+    # In-body slot upload via WP REST
+    res_s1 = await media_slots.upload_slot_image(art["id"], "slot_1", _sample_png_bytes(), "s1.png")
+    assert res_s1["images"][1]["uploaded"] is True
+    assert 'data-aiko-slot="slot_1"' in wp_state["content"]
+    assert any(m == "POST" and ep == "media" and has_bytes for m, ep, has_bytes, _ in calls)
